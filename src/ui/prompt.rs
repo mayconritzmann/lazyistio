@@ -84,8 +84,8 @@ pub(super) fn render_prompt(frame: &mut Frame, app: &App, prompt: &Prompt, main:
 
 /// Key hints for what the focused panel can do right now.
 pub(super) fn render_hints(frame: &mut Frame, app: &mut App, area: Rect) {
-    if app.quit_asked.is_some() {
-        let line = fg(" press esc again to quit", theme::YELLOW);
+    if let Some((key, _)) = app.quit_asked {
+        let line = fg(format!(" press {key} again to quit"), theme::YELLOW);
         frame.render_widget(Paragraph::new(Line::from(line)), area);
         return;
     }

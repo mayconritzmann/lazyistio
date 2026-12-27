@@ -201,8 +201,8 @@ pub struct App {
     /// Why some or all resources of the namespace could not be read.
     pub resources_err: Option<String>,
     pub prompt: Option<Prompt>,
-    /// When Esc had nothing left to close: another one soon after quits.
-    pub quit_asked: Option<Instant>,
+    /// The key that asked to quit, and when: the same one soon after quits.
+    pub quit_asked: Option<(&'static str, Instant)>,
     pub detail_scroll: u16,
     pub envoy: Option<EnvoyView>,
     pub envoy_err: Option<String>,

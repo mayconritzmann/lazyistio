@@ -13,7 +13,7 @@ Everything lazyistio shows and how it gets there. For an overview, see the
 
 | Key                 | Action                                  |
 | ------------------- | --------------------------------------- |
-| `Ctrl+D`            | quit, also while typing                 |
+| `Ctrl+D`            | twice in a row, quit; also while typing |
 | `Esc`               | close what is open, clear filters; twice in a row with nothing left, quit |
 | `e`                 | Routes: switch between Outbound and Inbound |
 | `r`                 | refresh (re-fetch resources)            |

@@ -4007,15 +4007,41 @@ async fn q_alone_does_not_quit() {
 }
 
 #[tokio::test]
-async fn ctrl_d_quits_from_anywhere() {
+async fn ctrl_d_twice_quits_from_anywhere() {
+    const AGAIN: &str = "press ctrl+d again to quit";
     let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
     // On a panel, typing a command, typing a filter, and in the settings,
     // where d alone resets a value.
     for before in ["", ":ns", "/abc", ":config\n"] {
         let mut app = app();
         assert!(!press(&mut app, before));
+        assert!(!app.on_key(ctrl_d), "after {before:?}");
+        row(&draw(&mut app, 80, 24), AGAIN);
         assert!(app.on_key(ctrl_d), "after {before:?}");
     }
+
+    // What was being typed is still there.
+    let mut app = app();
+    press(&mut app, ":n");
+    assert!(!app.on_key(ctrl_d));
+    press(&mut app, "s");
+    row(&draw(&mut app, 120, 36), ":ns   enter go");
+    assert!(!app.on_key(ctrl_d));
+    press(&mut app, "\x1b");
+    assert!(app.prompt.is_none());
+
+    // It takes the same key twice.
+    assert!(!press(&mut app, "\x1b"));
+    assert!(!app.on_key(ctrl_d));
+    row(&draw(&mut app, 120, 36), AGAIN);
+    assert!(!press(&mut app, "\x1b"));
+    row(&draw(&mut app, 120, 36), "press esc again to quit");
+
+    // The splash has no room for the hint, and nothing to lose.
+    app.cluster = ClusterState::Loading;
+    app.namespaces.clear();
+    app.quit_asked = None;
+    assert!(app.on_key(ctrl_d));
 }
 
 #[tokio::test]

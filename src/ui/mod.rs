@@ -84,8 +84,9 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     render_commands(frame, app, commands_area);
     render_detail(frame, app, detail_area);
     match &app.prompt {
-        Some(prompt) => render_prompt(frame, app, prompt, main, help),
-        None => render_hints(frame, app, help),
+        // The hint to quit takes the line for a moment.
+        Some(prompt) if app.quit_asked.is_none() => render_prompt(frame, app, prompt, main, help),
+        _ => render_hints(frame, app, help),
     }
 }
 
