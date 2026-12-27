@@ -624,14 +624,7 @@ impl App {
                 self.analysis.cursor =
                     (self.analysis.cursor as i64 + delta as i64).clamp(0, last) as usize;
             }
-            Focus::Detail if self.on_access_tab() => {
-                let rows = self
-                    .access_report()
-                    .map_or(0, |(report, _)| report.rows.len());
-                let last = rows.saturating_sub(1) as i64;
-                self.access_cursor =
-                    (self.access_cursor as i64 + delta as i64).clamp(0, last) as usize;
-            }
+            Focus::Detail if self.on_access_tab() => self.move_access_cursor(delta),
             Focus::Detail if self.showing_logs() => {
                 if let Some(current) = self.log_cursor() {
                     let last = self.log_lines().len() - 1;

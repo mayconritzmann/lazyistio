@@ -1,5 +1,6 @@
 //! Offline tests against a minimal API server, and live smoke tests (ignored).
 
+use super::ambient::gather_ambient;
 use super::cluster::context_name_from;
 use super::cluster::fetch;
 use super::discover::discover;
@@ -12,7 +13,8 @@ use super::namespaces::{
     is_ambient,
 };
 use super::pods::{
-    highlight_missing_sidecar, pod_facts, proxy_version_from_image, watch_pods, workload_from_pod,
+    DataPlane, highlight_missing_sidecar, pod_facts, proxy_version_from_image, watch_pods,
+    workload_from_pod,
 };
 use super::proxy::http_get_over;
 use super::resources::{fetch_authorization_policies, fetch_istio_resources};
@@ -20,7 +22,8 @@ use super::simulation::gather_simulation;
 use crate::config::{Custom, Detected, ISTIO_SYSTEM, MeshProfile, Setting};
 use k8s_openapi::api::core::v1::{Container, Pod, PodSpec};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use kube::Client;
+use kube::api::ListParams;
+use kube::{Api, Client};
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -46,6 +49,77 @@ fn pod(ns: &str, name: &str, sa: &str, containers: Vec<Container>) -> Pod {
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+fn ambient_pod(annotation: Option<&str>, label: Option<&str>, host: bool, phase: &str) -> Pod {
+    let one = |key: &str, value: Option<&str>| {
+        value.map(|v| BTreeMap::from([(key.to_string(), v.to_string())]))
+    };
+    let mut pod = pod("default", "app", "sa", vec![container("app", None)]);
+    pod.metadata.annotations = one("ambient.istio.io/redirection", annotation);
+    pod.metadata.labels = one(LABEL_DATAPLANE_MODE, label);
+    let spec = pod.spec.as_mut().unwrap();
+    spec.host_network = Some(host);
+    spec.node_name = Some("node-1".to_string());
+    pod.status = Some(k8s_openapi::api::core::v1::PodStatus {
+        phase: Some(phase.to_string()),
+        ..Default::default()
+    });
+    pod
+}
+
+#[rstest::rstest]
+#[case(Some("enabled"), None, false, "Running", false, DataPlane::Ambient)]
+// What is in effect wins over what was asked for.
+#[case(
+    Some("enabled"),
+    Some("none"),
+    false,
+    "Running",
+    true,
+    DataPlane::Ambient
+)]
+#[case(Some("pending"), None, false, "Running", true, DataPlane::Pending)]
+#[case(None, None, false, "Running", true, DataPlane::NotEnrolled)]
+#[case(None, Some("ambient"), false, "Running", false, DataPlane::NotEnrolled)]
+#[case(None, Some("none"), false, "Running", true, DataPlane::Outside)]
+#[case(None, None, true, "Running", true, DataPlane::HostNetwork)]
+#[case(None, None, false, "Succeeded", true, DataPlane::Outside)]
+#[case(None, None, false, "Failed", true, DataPlane::Outside)]
+#[case(None, None, false, "Running", false, DataPlane::Outside)]
+fn data_plane_is_what_is_in_effect(
+    #[case] annotation: Option<&str>,
+    #[case] label: Option<&str>,
+    #[case] host: bool,
+    #[case] phase: &str,
+    #[case] ns_ambient: bool,
+    #[case] expected: DataPlane,
+) {
+    let w = workload_from_pod(&ambient_pod(annotation, label, host, phase));
+    assert_eq!(w.data_plane(ns_ambient), expected);
+    assert_eq!(w.enrolment.node, "node-1");
+}
+
+#[test]
+fn a_sidecar_wins_over_ambient() {
+    let mut pod = ambient_pod(Some("enabled"), None, false, "Running");
+    let containers = &mut pod.spec.as_mut().unwrap().containers;
+    containers.push(container("istio-proxy", Some("istio/proxyv2:1.29.2")));
+    assert_eq!(workload_from_pod(&pod).data_plane(true), DataPlane::Sidecar);
+}
+
+#[test]
+fn waypoints_are_told_by_their_label() {
+    let mut w = workload_from_pod(&ambient_pod(None, None, false, "Running"));
+    assert!(!w.is_waypoint());
+    for (value, expected) in [
+        ("istio.io-gateway-controller", false),
+        ("istio.io-mesh-controller", true),
+    ] {
+        w.labels
+            .insert("gateway.istio.io/managed".into(), value.into());
+        assert_eq!(w.is_waypoint(), expected);
     }
 }
 
@@ -298,6 +372,7 @@ fn fake_api(respond: fn(&str) -> Option<serde_json::Value>) -> Client {
                     return;
                 }
                 let (status, body) = match respond(path) {
+                    Some(body) if body["code"] == 403 => ("403 Forbidden", body),
                     Some(body) => ("200 OK", body),
                     None => (
                         "404 Not Found",
@@ -800,4 +875,243 @@ async fn gateways_of_both_apis_with_their_pods() {
         .collect();
     assert_eq!(summary, [("public", 1, "outside"), ("waypoint", 0, "mesh")]);
     assert_eq!(found[1].class.as_deref(), Some("istio-waypoint"));
+}
+
+fn items(items: serde_json::Value) -> Option<serde_json::Value> {
+    Some(serde_json::json!({"apiVersion": "v1", "kind": "List", "metadata": {}, "items": items}))
+}
+
+fn forbidden() -> Option<serde_json::Value> {
+    Some(
+        serde_json::json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure",
+        "message": "not allowed", "reason": "Forbidden", "code": 403}),
+    )
+}
+
+/// The parts of the API every ambient test has: a namespace with a waypoint of
+/// another one, and the Services in it.
+fn ambient_api(path: &str) -> Option<serde_json::Value> {
+    match path.split('?').next().unwrap_or("") {
+        "/api/v1/namespaces" => items(
+            serde_json::json!([{"metadata": {"name": "default", "labels": {
+            "istio.io/use-waypoint": "shared", "istio.io/use-waypoint-namespace": "infra"}}}]),
+        ),
+        "/api/v1/namespaces/default/services" => items(serde_json::json!([
+            {"metadata": {"name": "app", "labels": {"tier": "web"}}, "spec": {"selector": {"app": "app"}}},
+            {"metadata": {"name": "app-v1"}, "spec": {"selector": {"app": "app"}}},
+            {"metadata": {"name": "other"}, "spec": {"selector": {"app": "other"}}},
+            {"metadata": {"name": "manual"}, "spec": {}}])),
+        _ => None,
+    }
+}
+
+async fn gathered(client: Client) -> crate::mesh::ambient::Evidence {
+    let mut pod = workload_from_pod(&ambient_pod(Some("enabled"), None, false, "Running"));
+    pod.labels = [("app".to_string(), "app".to_string())].into();
+    gather_ambient(client, pod, ISTIO_SYSTEM.into(), ISTIO_SYSTEM.into()).await
+}
+
+#[tokio::test]
+async fn ambient_evidence_is_gathered() {
+    let ev = gathered(fake_api(|path| {
+        let ztunnel = |node: &str, tag: &str| {
+            serde_json::json!({"metadata": {"name": node, "namespace": "istio-system"}, "spec": {"nodeName": node,
+            "containers": [{"name": "istio-proxy", "image": format!("istio/ztunnel:{tag}")}]}})
+        };
+        match path.split('?').next().unwrap_or("") {
+            "/api/v1/pods" if path.contains("app%3Dztunnel") => items(serde_json::json!([
+                ztunnel("node-2", "1.31.6"),
+                ztunnel("node-1", "1.29.4-distroless")
+            ])),
+            "/apis/gateway.networking.k8s.io/v1/namespaces/infra/gateways" => {
+                items(serde_json::json!([{"metadata": {"name": "shared", "namespace": "infra"},
+                    "spec": {"gatewayClassName": "istio-waypoint"}}]))
+            }
+            "/apis/gateway.networking.k8s.io/v1/gatewayclasses" => {
+                items(serde_json::json!([{"metadata": {"name": "istio-waypoint",
+                    "labels": {"istio.io/waypoint-for": "all"}}}]))
+            }
+            "/apis/security.istio.io/v1/namespaces/infra/authorizationpolicies" => {
+                items(serde_json::json!([{"metadata": {"name": "p", "namespace": "infra"}, "spec": {}}]))
+            }
+            _ => ambient_api(path),
+        }
+    }))
+    .await;
+    assert_eq!(ev.missing, Vec::<String>::new());
+    let services: Vec<_> = ev.services.iter().map(|((_, name), _)| name).collect();
+    assert_eq!(services, ["app", "app-v1"]);
+    assert_eq!(ev.services[0].1["tier"], "web");
+    assert_eq!(ev.ztunnel_version.as_deref(), Some("1.29.4-distroless"));
+    assert_eq!(ev.gateways[0].id, ("infra".into(), "shared".into()));
+    assert_eq!(ev.class_traffic["istio-waypoint"], "all");
+    assert_eq!(ev.waypoint_policies[0].namespace, "infra");
+    assert!(ev.unread_gateways.is_empty());
+}
+
+#[tokio::test]
+async fn what_is_forbidden_is_told() {
+    let ev = gathered(fake_api(|path| {
+        if path.contains("/gateways") || path.contains("/pods") {
+            forbidden()
+        } else {
+            ambient_api(path)
+        }
+    }))
+    .await;
+    assert_eq!(ev.services.len(), 2);
+    assert_eq!(ev.ztunnel_version, None);
+    let unread: Vec<_> = ev.unread_gateways.iter().collect();
+    assert_eq!(unread, ["default", "infra"]);
+    for what in ["ztunnel", "Gateways in infra", "policies of the waypoint"] {
+        assert!(ev.missing.iter().any(|m| m.contains(what)), "{ev:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_unread_class_matters_only_when_it_decides() {
+    fn api(path: &str, labels: serde_json::Value) -> Option<serde_json::Value> {
+        if path.contains("/gatewayclasses") {
+            forbidden()
+        } else if path.contains("/namespaces/infra/gateways") {
+            items(
+                serde_json::json!([{"metadata": {"name": "shared", "namespace": "infra", "labels": labels}}]),
+            )
+        } else {
+            ambient_api(path)
+        }
+    }
+    let told = |ev: crate::mesh::ambient::Evidence| {
+        ev.missing.iter().any(|m| m.contains("GatewayClasses"))
+    };
+    assert!(told(
+        gathered(fake_api(|p| api(p, serde_json::json!({})))).await
+    ));
+    let decided = |p: &str| api(p, serde_json::json!({"istio.io/waypoint-for": "all"}));
+    assert!(!told(gathered(fake_api(decided)).await));
+}
+
+#[tokio::test]
+async fn no_gateway_api_is_not_a_problem() {
+    let ev = gathered(fake_api(ambient_api)).await;
+    assert!(ev.gateways.is_empty() && ev.unread_gateways.is_empty());
+    assert!(!ev.missing.iter().any(|m| m.contains("Gateway")), "{ev:?}");
+}
+
+/// What Access says of the lab, next to what happens to real requests.
+#[tokio::test]
+#[ignore = "requires live cluster: kind-lazyistio-ambient"]
+async fn live_ambient_access_agrees_with_requests() {
+    use crate::mesh::access::Effect;
+    use crate::mesh::ambient::{Note, empty_deny_matches, report};
+    use crate::mesh::authz::{Peer, Verdict};
+
+    const CONTEXT: &str = "kind-lazyistio-ambient";
+    let options = kube::config::KubeConfigOptions {
+        context: Some(CONTEXT.to_string()),
+        ..Default::default()
+    };
+    let config = kube::Config::from_kubeconfig(&options).await.unwrap();
+    let client = Client::try_from(config).unwrap();
+    let pods: Api<Pod> = Api::namespaced(client.clone(), "default");
+    let find = async |app: &str| {
+        let query = ListParams::default().labels(&format!("app={app},version=v1"));
+        let pod = pods.list(&query).await.unwrap().items.remove(0);
+        workload_from_pod(&pod)
+    };
+    let ask = |ns: &str, url: &str| {
+        // `000` when the connection is refused.
+        let out = std::process::Command::new("kubectl")
+            .args([
+                "--context",
+                CONTEXT,
+                "exec",
+                "-n",
+                ns,
+                "deploy/curl",
+                "-c",
+                "curl",
+                "--",
+            ])
+            .args([
+                "curl",
+                "-s",
+                "-m",
+                "10",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                url,
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let read = async |w: &super::pods::WorkloadInfo| {
+        assert_eq!(w.data_plane(true), DataPlane::Ambient);
+        let (ns, root) = ("default", ISTIO_SYSTEM);
+        let policies = fetch_authorization_policies(client.clone(), ns, root);
+        let ev = gather_ambient(client.clone(), w.clone(), root.into(), root.into()).await;
+        assert_eq!(ev.missing, Vec::<String>::new());
+        let peer = Peer {
+            namespace: ns.into(),
+            service_account: w.service_account.clone(),
+            labels: w.labels.clone(),
+            in_mesh: true,
+        };
+        (report(&policies.await.unwrap().0, &peer, &ev, root), ev)
+    };
+
+    // The waypoint refuses curl, and the IP of the pod goes around it.
+    let w = find("reviews").await;
+    let (r, _) = read(&w).await;
+    println!("{r:#?}");
+    let through = &r.sections[0];
+    assert_eq!(through.waypoint_gets_in, Some(Verdict::Allowed));
+    assert_eq!(
+        through.applied.rows.last().unwrap().row.effect,
+        Effect::Deny
+    );
+    assert!(r.bypass);
+    assert_eq!(ask("default", "http://reviews:9080/reviews/0"), "403");
+    assert_eq!(
+        ask("default", &format!("http://{}:9080/reviews/0", w.ip)),
+        "200"
+    );
+
+    // Its ALLOW is about HTTP: dropped, and nobody gets in, waypoint included.
+    let w = find("details").await;
+    let (r, _) = read(&w).await;
+    let direct = &r.sections.last().unwrap().applied.rows;
+    assert!(matches!(direct[0].note, Some(Note::Dropped(_))));
+    assert_eq!(direct.last().unwrap().row.effect, Effect::Deny);
+    assert_eq!(r.sections[0].waypoint_gets_in, Some(Verdict::Denied));
+    assert_eq!(
+        ask("default", &format!("http://{}:9080/details/0", w.ip)),
+        "000"
+    );
+    assert_eq!(ask("default", "http://details:9080/details/0"), "503");
+
+    // A DENY of HTTP only: what it does depends on the version.
+    let w = find("ratings").await;
+    let (r, ev) = read(&w).await;
+    let refuses = empty_deny_matches(ev.ztunnel_version.as_deref()).unwrap();
+    let note = r.sections.last().unwrap().applied.rows[0].note.clone();
+    assert_eq!(matches!(note, Some(Note::Wider(_))), refuses, "{note:?}");
+    assert_eq!(
+        matches!(note, Some(Note::NoEffect(_))),
+        !refuses,
+        "{note:?}"
+    );
+    let expected = if refuses { "000" } else { "200" };
+    for from in ["default", "legacy"] {
+        let url = format!("http://{}:9080/health", w.ip);
+        assert_eq!(ask(from, &url), expected, "from {from}");
+    }
+
+    // One pod asked to stay out.
+    let query = ListParams::default().labels("app=outside");
+    let pod = pods.list(&query).await.unwrap().items.remove(0);
+    assert_eq!(workload_from_pod(&pod).data_plane(true), DataPlane::Outside);
 }

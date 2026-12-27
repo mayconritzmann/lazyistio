@@ -1,6 +1,6 @@
 //! Pods, listed and watched.
 
-use super::namespaces::{Injection, is_injected};
+use super::namespaces::{DATAPLANE_AMBIENT, Injection, LABEL_DATAPLANE_MODE, is_injected};
 use super::resources::to_map;
 use crate::mesh::diagnose::PodFacts;
 use anyhow::Result;
@@ -13,6 +13,46 @@ use std::time::Duration;
 
 /// The sidecar. Its image tag carries the version of the proxy.
 pub(super) const ISTIO_PROXY_CONTAINER: &str = "istio-proxy";
+
+/// Written by istio-cni on the pods whose traffic goes through ztunnel.
+const REDIRECTION: &str = "ambient.istio.io/redirection";
+/// Tells apart what Istio deploys for a Gateway.
+const MANAGED: &str = "gateway.istio.io/managed";
+const MANAGED_WAYPOINT: &str = "istio.io-mesh-controller";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Redirection {
+    #[default]
+    No,
+    /// Set up in the pod, and not known to ztunnel yet.
+    Pending,
+    Enabled,
+}
+
+/// How a pod takes part in ambient mode, as read from it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Enrolment {
+    pub redirection: Redirection,
+    pub host_network: bool,
+    /// It ran to its end: it takes no traffic.
+    pub finished: bool,
+    pub node: String,
+}
+
+/// What carries the traffic of a pod.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataPlane {
+    Sidecar,
+    /// The ztunnel of its node.
+    Ambient,
+    /// On its way to be ambient.
+    Pending,
+    /// Asked to be ambient, and it is not.
+    NotEnrolled,
+    /// Asked to be ambient, which pods on the network of the node cannot be.
+    HostNetwork,
+    Outside,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkloadInfo {
@@ -27,6 +67,7 @@ pub struct WorkloadInfo {
     pub labels: BTreeMap<String, String>,
     /// Pod IP, empty until it is assigned.
     pub ip: String,
+    pub enrolment: Enrolment,
 }
 
 /// Labels a controller adds to tell the pods of one workload apart.
@@ -48,6 +89,34 @@ impl WorkloadInfo {
             .filter_map(|key| self.labels.get(*key))
             .find_map(|hash| Some(self.name.split_once(&format!("-{hash}-"))?.0))
             .unwrap_or(&self.name)
+    }
+
+    /// The annotation tells what is in effect; labels, of the pod and then of
+    /// the namespace (`ns_ambient`), only what was asked for.
+    pub fn data_plane(&self, ns_ambient: bool) -> DataPlane {
+        if self.has_sidecar {
+            return DataPlane::Sidecar;
+        }
+        match self.enrolment.redirection {
+            Redirection::Enabled => return DataPlane::Ambient,
+            Redirection::Pending => return DataPlane::Pending,
+            Redirection::No => {}
+        }
+        let asked = self
+            .labels
+            .get(LABEL_DATAPLANE_MODE)
+            .map_or(ns_ambient, |mode| mode == DATAPLANE_AMBIENT);
+        if !asked || self.enrolment.finished {
+            DataPlane::Outside
+        } else if self.enrolment.host_network {
+            DataPlane::HostNetwork
+        } else {
+            DataPlane::NotEnrolled
+        }
+    }
+
+    pub fn is_waypoint(&self) -> bool {
+        self.labels.get(MANAGED).map(String::as_str) == Some(MANAGED_WAYPOINT)
     }
 }
 
@@ -95,6 +164,27 @@ pub fn workload_from_pod(pod: &Pod) -> WorkloadInfo {
             .as_ref()
             .and_then(|s| s.pod_ip.clone())
             .unwrap_or_default(),
+        enrolment: enrolment(pod),
+    }
+}
+
+fn enrolment(pod: &Pod) -> Enrolment {
+    let annotation = pod
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|a| a.get(REDIRECTION));
+    let phase = pod.status.as_ref().and_then(|s| s.phase.as_deref());
+    let spec = pod.spec.as_ref();
+    Enrolment {
+        redirection: match annotation.map(String::as_str) {
+            Some("enabled") => Redirection::Enabled,
+            Some("pending") => Redirection::Pending,
+            _ => Redirection::No,
+        },
+        host_network: spec.and_then(|s| s.host_network).unwrap_or(false),
+        finished: matches!(phase, Some("Succeeded" | "Failed")),
+        node: spec.and_then(|s| s.node_name.clone()).unwrap_or_default(),
     }
 }
 

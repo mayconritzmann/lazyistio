@@ -1,7 +1,7 @@
 //! What is selected, filtered and visible.
 
 use super::{App, LOGS_TAB, ROUTES_TAB};
-use crate::k8s::{self, IstioResource, WorkloadInfo};
+use crate::k8s::{self, DataPlane, IstioResource, WorkloadInfo};
 use crate::mesh::authz::Peer;
 use crate::mesh::diagnose;
 use crate::mesh::envoy::{self, EndpointEntry, RouteRow};
@@ -254,16 +254,25 @@ impl App {
         !places.is_empty() && places.iter().all(|p| p.remote.is_some())
     }
 
-    pub fn as_peer(&self, w: &WorkloadInfo) -> Peer {
-        let ambient = self
+    pub fn data_plane(&self, w: &WorkloadInfo) -> DataPlane {
+        let ns_ambient = self
             .namespaces
             .iter()
             .any(|ns| ns.name == w.namespace && ns.ambient);
+        w.data_plane(ns_ambient)
+    }
+
+    /// Whether ztunnel carries the traffic of this pod, or is about to.
+    pub fn is_ambient(&self, w: &WorkloadInfo) -> bool {
+        matches!(self.data_plane(w), DataPlane::Ambient | DataPlane::Pending)
+    }
+
+    pub fn as_peer(&self, w: &WorkloadInfo) -> Peer {
         Peer {
             namespace: w.namespace.clone(),
             service_account: w.service_account.clone(),
             labels: w.labels.clone(),
-            in_mesh: w.has_sidecar || ambient,
+            in_mesh: w.has_sidecar || self.is_ambient(w),
         }
     }
 

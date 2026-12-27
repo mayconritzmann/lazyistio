@@ -69,11 +69,18 @@ pub struct Report {
 /// `identity`: whether the workload takes mTLS, without which callers have no
 /// identity. `root` is the namespace whose policies apply everywhere.
 pub fn who_can_call(policies: &[AuthzPolicy], target: &Peer, root: &str, identity: bool) -> Report {
-    let mut out = Report {
+    let covering: Vec<_> = policies.iter().filter(|p| p.covers(target, root)).collect();
+    Report {
         attached: policies.iter().filter(|p| p.is_attached()).count(),
-        ..Default::default()
-    };
-    for p in policies.iter().filter(|p| p.covers(target, root)) {
+        ..callers_of(&covering, target.in_mesh, identity)
+    }
+}
+
+/// The same, by policies known to apply to the workload. `enforced`: whether
+/// it is in the mesh.
+pub(super) fn callers_of(policies: &[&AuthzPolicy], enforced: bool, identity: bool) -> Report {
+    let mut out = Report::default();
+    for p in policies {
         let id = format!("{}/{}", p.namespace, p.name);
         let effect = match p.action() {
             "ALLOW" => {
@@ -106,7 +113,7 @@ pub fn who_can_call(policies: &[AuthzPolicy], target: &Peer, root: &str, identit
     let denied: Vec<Option<String>> = out
         .rows
         .iter()
-        .map(|row| denied_by(row, &out.rows, policies, target, root))
+        .map(|row| denied_by(row, &out.rows, policies, enforced))
         .collect();
     for (row, by) in out.rows.iter_mut().zip(denied) {
         row.blocked = row.blocked.take().or(by.map(Blocked::By));
@@ -144,24 +151,21 @@ pub fn who_can_call(policies: &[AuthzPolicy], target: &Peer, root: &str, identit
 
 /// The DENY policy that refuses whatever this ALLOW row lets in, if one does
 /// for sure.
-fn denied_by(
-    row: &Row,
-    rows: &[Row],
-    policies: &[AuthzPolicy],
-    target: &Peer,
-    root: &str,
-) -> Option<String> {
+fn denied_by(row: &Row, rows: &[Row], policies: &[&AuthzPolicy], enforced: bool) -> Option<String> {
     if row.effect != Effect::Allow {
         return None;
     }
     if let Caller::Workload { namespace, account } = &row.caller {
+        if !enforced {
+            return None;
+        }
         let source = Peer {
             namespace: namespace.clone(),
             service_account: account.clone(),
             in_mesh: true,
             ..Default::default()
         };
-        let denies = authz::access(policies, &source, target, root).denies;
+        let denies = authz::access_by(policies, &source).denies;
         return denies
             .into_iter()
             .find(|m| m.conditions.is_none())

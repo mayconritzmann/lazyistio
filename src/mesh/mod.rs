@@ -2,6 +2,7 @@
 //! screen here, so everything can be tested with plain values.
 
 pub mod access;
+pub mod ambient;
 pub mod analyze;
 pub mod authz;
 pub mod describe;

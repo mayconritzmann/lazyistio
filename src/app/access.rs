@@ -5,6 +5,7 @@ use super::view::has_text;
 use super::{ACCESS_TAB, App, Focus};
 use crate::k8s::IstioResource;
 use crate::mesh::access::{self, Report};
+use crate::mesh::ambient::{self, AmbientReport};
 use crate::mesh::analyze::{AnalyzeMessage, Severity};
 use crate::mesh::mtls::{self, Accepts, Mode};
 use serde_json::json;
@@ -43,28 +44,71 @@ impl App {
             root,
             accepts.mode != Mode::Disable,
         );
-        let filter = &self.filters.access;
-        report.rows.retain(|r| {
-            let policy = r.rule.as_ref().map_or("", |(id, _)| id);
-            [&r.from, policy, r.what.as_deref().unwrap_or("")]
-                .iter()
-                .any(|t| has_text(t, filter))
-        });
+        report.rows.retain(|r| self.passes_filter(r));
         Some((report, accepts))
     }
 
+    fn passes_filter(&self, r: &access::Row) -> bool {
+        let policy = r.rule.as_ref().map_or("", |(id, _)| id);
+        [&r.from, policy, r.what.as_deref().unwrap_or("")]
+            .iter()
+            .any(|t| has_text(t, &self.filters.access))
+    }
+
+    /// The same for a pod in ambient mode.
+    pub fn ambient_report(&self) -> Option<(AmbientReport, Accepts)> {
+        let w = self.selected_workload.as_ref()?;
+        let ((policies, _), (peer_auth, _)) = (self.authz.value()?, self.peer_auth.value()?);
+        let root = &self.profile.root_namespace;
+        let accepts = mtls::accepts(peer_auth, &w.namespace, &w.labels, root);
+        let mut report = ambient::report(policies, &self.as_peer(w), self.ambient.value()?, root);
+        for section in &mut report.sections {
+            section.applied.rows.retain(|r| self.passes_filter(&r.row));
+        }
+        Some((report, accepts))
+    }
+
+    /// Rows of the Access tab. The cursor counts through all the sections.
+    fn access_rows(&self) -> Vec<access::Row> {
+        let ambient = self
+            .selected_workload
+            .as_ref()
+            .is_some_and(|w| self.is_ambient(w));
+        if ambient {
+            let sections = self
+                .ambient_report()
+                .map_or_else(Vec::new, |(r, _)| r.sections);
+            let rows = sections.into_iter().flat_map(|s| s.applied.rows);
+            rows.map(|r| r.row).collect()
+        } else {
+            self.access_report().map_or_else(Vec::new, |(r, _)| r.rows)
+        }
+    }
+
+    pub(super) fn move_access_cursor(&mut self, delta: i32) {
+        let last = self.access_rows().len().saturating_sub(1) as i64;
+        self.access_cursor = (self.access_cursor as i64 + delta as i64).clamp(0, last) as usize;
+    }
+
     pub(super) fn open_policy(&mut self) {
-        let rule = self.access_report().and_then(|(report, _)| {
-            report
-                .rows
-                .get(self.access_cursor.min(report.rows.len().saturating_sub(1)))?
-                .rule
-                .clone()
-        });
+        let rows = self.access_rows();
+        let rule = rows
+            .get(self.access_cursor.min(rows.len().saturating_sub(1)))
+            .and_then(|r| r.rule.clone());
         let Some((id, _)) = rule else {
             return;
         };
-        let policies = self.authz.value().into_iter().flat_map(|(all, _)| all);
+        let of_waypoints = self
+            .ambient
+            .value()
+            .into_iter()
+            .flat_map(|ev| &ev.waypoint_policies);
+        let policies = self
+            .authz
+            .value()
+            .into_iter()
+            .flat_map(|(all, _)| all)
+            .chain(of_waypoints);
         let Some(p) = policies
             .into_iter()
             .find(|p| format!("{}/{}", p.namespace, p.name) == id)

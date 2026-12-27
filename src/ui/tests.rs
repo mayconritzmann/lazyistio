@@ -18,9 +18,10 @@ use crate::app::{
 use crate::commands::Outcome;
 use crate::config::{self, Finding, Setting};
 use crate::k8s::{
-    self, ClusterInfo, Injection, IstioResource, IstiodProbe, NamespaceInfo, SimulationEvidence,
-    WorkloadInfo,
+    self, ClusterInfo, Enrolment, Injection, IstioResource, IstiodProbe, NamespaceInfo,
+    Redirection, SimulationEvidence, WorkloadInfo,
 };
+use crate::mesh::ambient::{Evidence as AmbientEvidence, WaypointGateway};
 use crate::mesh::analyze::{AnalyzeMessage, Severity};
 use crate::mesh::authz::AuthzPolicy;
 use crate::mesh::diagnose::{self, Evidence, PodFacts};
@@ -56,6 +57,7 @@ fn workload(name: &str, sa: &str, has_sidecar: bool) -> WorkloadInfo {
             .map(|(value, key)| (key.to_string(), value.to_string()))
             .collect(),
         ip: String::new(),
+        enrolment: Default::default(),
     }
 }
 
@@ -3554,4 +3556,415 @@ async fn analysis_marks_the_resources(
     assert_eq!(app.visible_messages().len(), 1);
     press(&mut app, "\x1b\x1b");
     assert!(!app.analysis.open && app.analyze.value().is_some());
+}
+
+fn enrolment(redirection: Redirection) -> Enrolment {
+    Enrolment {
+        redirection,
+        node: "node-1".into(),
+        ..Default::default()
+    }
+}
+
+/// bookinfo in ambient mode, with reviews-v1 open.
+fn ambient_app() -> App {
+    let mut app = app();
+    app.namespaces[0].injection = Injection::Disabled;
+    app.namespaces[0].ambient = true;
+    for w in &mut app.workloads {
+        w.has_sidecar = false;
+        w.proxy_version = None;
+        w.enrolment = enrolment(Redirection::Enabled);
+    }
+    app.sync = Loaded::ready("default", vec![]);
+    app.envoy = None;
+    app.workloads_list.select(Some(4));
+    app.selected_workload = Some(app.workloads[4].clone());
+    app.focus = Focus::Detail;
+    app
+}
+
+#[tokio::test]
+async fn workloads_show_their_data_plane() {
+    let mut app = ambient_app();
+    app.workloads[1].enrolment = enrolment(Redirection::No);
+    app.workloads[2].enrolment = enrolment(Redirection::Pending);
+    app.workloads[3].enrolment = Enrolment {
+        host_network: true,
+        ..enrolment(Redirection::No)
+    };
+    let screen = draw(&mut app, 180, 50);
+    assert!(row(&screen, "legacy-batch").contains("✗ NOT ENROLLED"));
+    assert!(row(&screen, "▲ ambient pending").contains("productpage"));
+    assert!(row(&screen, "host network").contains("ratings"));
+    assert!(row(&screen, "details-v1").contains(" ambient"));
+}
+
+#[tokio::test]
+async fn ambient_pods_are_not_asked_for_an_envoy() {
+    const NOTICE: &str = "this pod has no Envoy of its own: it is in ambient mode";
+    let mut app = ambient_app();
+    // What the fixture already has in the log does not count.
+    let before = app.commands.entries().len();
+    app.select_highlighted_workload();
+    let asked = |app: &App| {
+        let all = app.commands.entries();
+        all[before..]
+            .iter()
+            .any(|c| c.text.contains("proxy-config") || c.text.contains("istio-proxy"))
+    };
+    for tab in ["1", "2", "3", "4", "6", "7"] {
+        press(&mut app, tab);
+        app.fetch_what_shows();
+        let screen = draw(&mut app, 180, 50);
+        row(&screen, NOTICE);
+        assert!(!screen.contains("✗ unable to read"), "{screen}");
+    }
+    assert!(!asked(&app));
+    // The Inbound side does not come from the pod: it still works.
+    press(&mut app, "1e");
+    assert!(!draw(&mut app, 180, 50).contains(NOTICE));
+    // A sidecar is still asked.
+    app.workloads[4].has_sidecar = true;
+    app.select_highlighted_workload();
+    assert!(asked(&app));
+}
+
+#[tokio::test]
+async fn only_enrolled_pods_are_in_the_mesh() {
+    let app = ambient_app();
+    let mut w = app.workloads[0].clone();
+    for (redirection, expected) in [
+        (Redirection::Enabled, true),
+        (Redirection::Pending, true),
+        (Redirection::No, false),
+    ] {
+        w.enrolment.redirection = redirection;
+        assert_eq!(app.as_peer(&w).in_mesh, expected);
+        assert_eq!(app.is_ambient(&w), expected);
+    }
+    w.has_sidecar = true;
+    assert!(app.as_peer(&w).in_mesh && !app.is_ambient(&w));
+}
+
+fn attached(kind: &str, name: &str, rules: Value) -> Value {
+    json!({"targetRefs": [{"kind": kind, "name": name}], "rules": rules})
+}
+
+fn default_policy(name: &str, spec: Value) -> AuthzPolicy {
+    AuthzPolicy::from_manifest(
+        &json!({"metadata": {"namespace": "default", "name": name}, "spec": spec}),
+    )
+}
+
+/// reviews-v1 in ambient mode, behind a waypoint, open on Access.
+fn ambient_app_on_access() -> App {
+    let mut app = ambient_app();
+    app.detail_tab = ACCESS_TAB;
+    let get = json!([{"operation": {"methods": ["GET"]}}]);
+    let productpage =
+        json!([{"source": {"principals": ["cluster.local/ns/default/sa/bookinfo-productpage"]}}]);
+    app.authz = Loaded::ready(
+        "default",
+        (
+            vec![
+                default_policy(
+                    "reviews-viewer",
+                    attached(
+                        "Service",
+                        "reviews",
+                        json!([{"from": productpage, "to": get}]),
+                    ),
+                ),
+                default_policy(
+                    "no-legacy",
+                    json!({"action": "DENY", "rules": [{"from": [{"source": {"namespaces": ["legacy"]}}]}]}),
+                ),
+                default_policy("old-viewer", json!({"rules": [{"to": get}]})),
+            ],
+            None,
+        ),
+    );
+    app.ambient = Loaded::ready(
+        "default/reviews-v1-598b896c9d-7hj4k",
+        AmbientEvidence {
+            ztunnel_version: Some("1.29.2".into()),
+            namespace_labels: [("istio.io/use-waypoint".to_string(), "waypoint".to_string())]
+                .into(),
+            services: vec![(("default".into(), "reviews".into()), Default::default())],
+            gateways: vec![WaypointGateway::from_manifest(&json!({
+            "metadata": {"namespace": "default", "name": "waypoint"},
+            "status": {"addresses": [{"value": "10.0.0.1"}]}}))],
+            ..Default::default()
+        },
+    );
+    app
+}
+
+#[rstest]
+#[tokio::test]
+async fn ambient_access_has_a_section_for_each_way_in(
+    #[values((80, 24), (120, 36), (180, 50))] (w, h): (u16, u16),
+) {
+    let mut app = ambient_app_on_access();
+    // ztunnel lets the waypoint in.
+    let waypoint = json!([{"source": {"principals": ["cluster.local/ns/default/sa/waypoint"]}}]);
+    let policies = &mut app.authz.value_mut().unwrap().0;
+    policies.push(default_policy(
+        "waypoint",
+        json!({"rules": [{"from": waypoint}]}),
+    ));
+    // Whatever the size, the cursor brings each row into sight.
+    let mut seen = String::new();
+    for _ in 0..6 {
+        seen += &draw(&mut app, w, h);
+        press(&mut app, "↓");
+    }
+    assert_eq!(app.access_cursor, 5);
+    row(&seen, "ztunnel 1.29.2 enforces L4");
+    row(&seen, "Through waypoint default/waypoint");
+    row(&seen, "Straight to the pod, by ztunnel");
+    assert!(row(&seen, "✓ default/bookinfo-productpage").contains("GET"));
+    row(&seen, "✗ namespace legacy");
+    row(&seen, "○ anyone");
+    let screen = draw(&mut app, 180, 50);
+    row(
+        &screen,
+        "Through waypoint default/waypoint, to Service reviews",
+    );
+    let line = |text: &str| screen.lines().position(|l| l.contains(text)).unwrap();
+    assert!(line("✓ default/bookinfo-productpage") < line("Straight to the pod"));
+    assert!(line("Straight to the pod") < line("✗ namespace legacy"));
+    // Each row has a box of its own.
+    let mut at = |cursor: usize| {
+        app.access_cursor = cursor;
+        copied(&mut app).1
+    };
+    row(&at(0), "policy   AP/default/reviews-viewer rule 1");
+    row(
+        &at(0),
+        "way      through waypoint default/waypoint, to Service reviews",
+    );
+    row(&at(1), "refused: no ALLOW rule matches");
+    row(&at(2), "way      straight to the pod, by ztunnel");
+    row(&at(2), "policy   AP/default/no-legacy rule 1");
+}
+
+#[tokio::test]
+async fn ambient_access_explains_what_ztunnel_does_with_a_rule() {
+    let mut app = ambient_app_on_access();
+    app.access_cursor = 3;
+    row(
+        &copied(&mut app).1,
+        "ztunnel does not read HTTP (methods): this ALLOW is dropped, and what it lists is refused",
+    );
+    let deny =
+        |operation: Value| json!({"action": "DENY", "rules": [{"to": [{"operation": operation}]}]});
+    let mut with = |version: Option<&str>, operation: Value| {
+        app.authz = Loaded::ready(
+            "default",
+            (vec![default_policy("deny", deny(operation))], None),
+        );
+        app.ambient.value_mut().unwrap().ztunnel_version = version.map(String::from);
+        app.access_cursor = 1;
+        (draw(&mut app, 180, 50), copied(&mut app).1)
+    };
+    let http = json!({"methods": ["GET"]});
+    let (screen, text) = with(Some("1.29.2"), http.clone());
+    row(&screen, "○ anyone");
+    row(
+        &text,
+        "ztunnel does not read HTTP (methods): this DENY has no effect",
+    );
+    let wider = "refuses more than it says: ztunnel does not read HTTP (methods)";
+    row(&with(Some("1.31.6"), http.clone()).1, wider);
+    row(
+        &with(Some("1.29.2"), json!({"methods": ["GET"], "ports": ["80"]})).1,
+        wider,
+    );
+    let (screen, text) = with(None, http);
+    row(&screen, "? anyone");
+    row(
+        &text,
+        "depends on the version of ztunnel, which is not known: no effect, or refuses all it covers",
+    );
+}
+
+#[tokio::test]
+async fn ambient_access_warns() {
+    const REFUSED: &str = "▲ ztunnel refuses the waypoint: nothing below gets through";
+    const BYPASS: &str = "▲ the waypoint can be bypassed";
+    let mut app = ambient_app_on_access();
+    // Its only ALLOW is dropped, so not even the waypoint gets in.
+    let screen = draw(&mut app, 180, 50);
+    row(&screen, REFUSED);
+    assert!(!screen.contains(BYPASS), "{screen}");
+    // What the waypoint allows does not get through either.
+    row(&screen, "✗ default/bookinfo-productpage");
+    row(
+        &copied(&mut app).1,
+        "allowed by the waypoint, and then refused by ztunnel",
+    );
+    app.authz.value_mut().unwrap().0.truncate(2);
+    let screen = draw(&mut app, 180, 50);
+    assert!(!screen.contains(REFUSED), "{screen}");
+    row(&screen, BYPASS);
+
+    let ev = app.ambient.value_mut().unwrap();
+    ev.missing = vec!["Services in default: not allowed".into()];
+    row(
+        &draw(&mut app, 180, 50),
+        "▲ incomplete result: unable to read Services in default: not allowed",
+    );
+    app.authz.value_mut().unwrap().0.push(default_policy(
+        "ext",
+        json!({"action": "CUSTOM", "rules": [{}]}),
+    ));
+    row(
+        &draw(&mut app, 180, 50),
+        "AP/default/ext has no effect: ztunnel does not support CUSTOM",
+    );
+    app.selected_workload.as_mut().unwrap().enrolment = enrolment(Redirection::Pending);
+    row(
+        &draw(&mut app, 180, 50),
+        "▲ the pod is not fully enrolled yet: this is what will be enforced",
+    );
+}
+
+#[tokio::test]
+async fn ambient_access_without_a_waypoint() {
+    let mut app = ambient_app_on_access();
+    app.ambient.value_mut().unwrap().namespace_labels.clear();
+    let screen = draw(&mut app, 180, 50);
+    row(&screen, "no waypoint: only L4 is enforced");
+    assert!(!screen.contains("Through waypoint"), "{screen}");
+    row(
+        &screen,
+        "AP/default/reviews-viewer has no effect: Service reviews has no waypoint in use",
+    );
+
+    let mut app = ambient_app_on_access();
+    app.ambient.value_mut().unwrap().gateways.clear();
+    row(
+        &draw(&mut app, 180, 50),
+        "▲ waypoint default/waypoint is not in use: it does not exist",
+    );
+    let ev = app.ambient.value_mut().unwrap();
+    ev.unread_gateways.insert("default".into());
+    let screen = draw(&mut app, 180, 50);
+    row(&screen, "unable to tell whether there is a waypoint");
+    assert!(!screen.contains("no waypoint:"), "{screen}");
+}
+
+#[tokio::test]
+async fn ambient_access_tells_what_the_pod_accepts() {
+    let mut app = ambient_app_on_access();
+    let permissive = "mTLS and plaintext are accepted: a caller outside the mesh has no identity";
+    row(&draw(&mut app, 180, 50), permissive);
+    let policy = |mode: &str| {
+        let pa = json!({"metadata": {"namespace": "default", "name": "pa"}, "spec": {"mtls": {"mode": mode}}});
+        Loaded::ready("default", (vec![pa], None))
+    };
+    app.peer_auth = policy("STRICT");
+    row(
+        &draw(&mut app, 180, 50),
+        "only mTLS is accepted (PA/default/pa): callers outside the mesh are refused",
+    );
+    // HBONE carries an identity anyway.
+    app.peer_auth = policy("DISABLE");
+    let screen = draw(&mut app, 180, 50);
+    row(&screen, "a caller outside the mesh has no identity");
+    assert!(!screen.contains("match nobody"), "{screen}");
+}
+
+#[tokio::test]
+async fn ambient_access_opens_and_filters() {
+    let mut app = ambient_app_on_access();
+    app.access_cursor = 0;
+    press(&mut app, "\n");
+    row(&draw(&mut app, 180, 50), "AP reviews-viewer");
+    press(&mut app, "\x1b");
+    // Also one of the namespace of the waypoint.
+    let mut infra = default_policy("infra", attached("Gateway", "waypoint", json!([{}])));
+    infra.namespace = "infra".into();
+    let ev = app.ambient.value_mut().unwrap();
+    ev.gateways[0].id.0 = "infra".into();
+    ev.gateways[0].from = crate::mesh::ambient::From::All;
+    ev.namespace_labels
+        .insert("istio.io/use-waypoint-namespace".into(), "infra".into());
+    ev.waypoint_policies = vec![infra];
+    app.filters.access = "infra".into();
+    app.access_cursor = 0;
+    let screen = draw(&mut app, 180, 50);
+    row(&screen, "Through waypoint infra/waypoint");
+    assert!(!screen.contains("Straight to the pod"), "{screen}");
+    press(&mut app, "\n");
+    row(&draw(&mut app, 180, 50), "AP infra");
+    press(&mut app, "\x1b");
+    app.filters.access = "nothing like it".into();
+    row(&draw(&mut app, 180, 50), "no rule matches the filter");
+    // And with nothing to copy, nothing breaks.
+    press(&mut app, "y↓\n");
+}
+
+#[tokio::test]
+async fn pods_whose_policies_are_not_enforced_or_not_covered() {
+    let mut app = ambient_app_on_access();
+    app.selected_workload.as_mut().unwrap().enrolment = enrolment(Redirection::No);
+    let screen = draw(&mut app, 180, 50);
+    row(&screen, "○ NOT ENFORCED");
+    row(&screen, "not enrolled in ambient");
+    let w = app.selected_workload.as_mut().unwrap();
+    w.has_sidecar = true;
+    w.labels.insert(
+        "gateway.istio.io/managed".into(),
+        "istio.io-mesh-controller".into(),
+    );
+    row(
+        &draw(&mut app, 180, 50),
+        "this pod is a waypoint: its policies are not shown here yet",
+    );
+}
+
+#[tokio::test]
+async fn ambient_access_is_loading_until_the_evidence_lands() {
+    let mut app = ambient_app_on_access();
+    app.ambient = Loaded::default();
+    app.fetch_what_shows();
+    assert_eq!(app.ambient.state(), &State::Loading);
+    row(
+        &draw(&mut app, 180, 50),
+        "reading what ztunnel and the waypoint enforce",
+    );
+}
+
+#[tokio::test]
+async fn a_deny_without_effect_is_no_caveat() {
+    let mut app = ambient_app_on_access();
+    app.authz = Loaded::ready(
+        "default",
+        (
+            vec![
+                default_policy(
+                    "deny",
+                    json!({"action": "DENY", "rules": [{"to": [{"operation": {"paths": ["/admin"]}}]}]}),
+                ),
+                default_policy(
+                    "allow",
+                    json!({"rules": [{"from": [{"source": {"namespaces": ["a"]}}]}]}),
+                ),
+            ],
+            None,
+        ),
+    );
+    // After the one row of the waypoint, and the DENY.
+    app.access_cursor = 2;
+    let (_, text) = copied(&mut app);
+    row(&text, "namespace a");
+    assert!(!text.contains("unless"), "{text}");
+    app.ambient.value_mut().unwrap().ztunnel_version = None;
+    row(
+        &copied(&mut app).1,
+        "allowed, unless one of the DENY rules above matches",
+    );
 }

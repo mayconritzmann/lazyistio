@@ -5,6 +5,7 @@ use super::{App, ClusterState, RegistryReading};
 use crate::commands::Outcome;
 use crate::config::Detected;
 use crate::k8s::{self, ClusterInfo, IstioResource, NamespaceInfo};
+use crate::mesh::ambient;
 use crate::mesh::analyze::AnalyzeMessage;
 use crate::mesh::authz::AuthzPolicy;
 use crate::mesh::diagnose::Diagnosis;
@@ -60,6 +61,8 @@ pub enum AppEvent {
         Ticket,
         anyhow::Result<(Vec<serde_json::Value>, Option<String>)>,
     ),
+    /// What enforces policies on a pod in ambient mode.
+    Ambient(Ticket, anyhow::Result<ambient::Evidence>),
     /// What the simulated request meets, matched by `id`.
     Simulated {
         id: u64,
@@ -338,6 +341,9 @@ impl App {
             }
             AppEvent::ProxyStatus(ticket, result) => {
                 self.sync.receive(ticket, result);
+            }
+            AppEvent::Ambient(ticket, result) => {
+                self.ambient.receive(ticket, result);
             }
         }
     }

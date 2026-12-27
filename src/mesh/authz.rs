@@ -23,6 +23,8 @@ pub struct AuthzPolicy {
     pub namespace: String,
     pub name: String,
     pub spec: Map<String, Value>,
+    /// Only logs what it would do.
+    pub dry_run: bool,
 }
 
 impl AuthzPolicy {
@@ -32,6 +34,8 @@ impl AuthzPolicy {
             namespace: meta("namespace"),
             name: meta("name"),
             spec: manifest["spec"].as_object().cloned().unwrap_or_default(),
+            dry_run: manifest["metadata"]["annotations"]["istio.io/dry-run"].as_str()
+                == Some("true"),
         }
     }
 
@@ -106,18 +110,30 @@ pub struct Access {
 
 /// Can `source` call `target`? Assumes mTLS between meshed peers and a single
 /// trust domain. `root` is the namespace whose policies apply everywhere.
+#[cfg(test)]
 pub fn access(policies: &[AuthzPolicy], source: &Peer, target: &Peer, root: &str) -> Access {
+    if !target.in_mesh {
+        return Access {
+            verdict: Verdict::NotEnforced,
+            allows: Vec::new(),
+            denies: Vec::new(),
+            policies: Vec::new(),
+        };
+    }
+    let covering: Vec<_> = policies.iter().filter(|p| p.covers(target, root)).collect();
+    access_by(&covering, source)
+}
+
+/// The same, by policies known to apply to the target.
+pub(super) fn access_by(policies: &[&AuthzPolicy], source: &Peer) -> Access {
     let mut out = Access {
         verdict: Verdict::NotEnforced,
         allows: Vec::new(),
         denies: Vec::new(),
         policies: Vec::new(),
     };
-    if !target.in_mesh {
-        return out;
-    }
     let (mut has_allow, mut has_custom) = (false, false);
-    for p in policies.iter().filter(|p| p.covers(target, root)) {
+    for p in policies {
         let id = format!("{}/{}", p.namespace, p.name);
         out.policies.push((p.action().to_string(), id.clone()));
         let list = match p.action() {

@@ -114,6 +114,7 @@ impl App {
         self.authz.clear();
         self.peer_auth.clear();
         self.inbound.expire();
+        self.ambient.expire();
         if self.istiod.open {
             self.spawn_istiod_fetch();
         }
@@ -290,6 +291,10 @@ impl App {
         let Some(w) = &self.selected_workload else {
             return;
         };
+        if self.is_ambient(w) {
+            self.envoy_err = Some("no Envoy: this pod is in ambient mode".to_string());
+            return;
+        }
         let client = self.client.clone();
         let namespace = w.namespace.clone();
         let pod = w.name.clone();
@@ -338,6 +343,9 @@ impl App {
         let Some(w) = &self.selected_workload else {
             return;
         };
+        if self.is_ambient(w) {
+            return;
+        }
         let key = format!("{}/{}", w.namespace, w.name);
         let Some(ticket) = self.logs.start(&key) else {
             return;
@@ -396,6 +404,33 @@ impl App {
             async move { k8s::fetch_authorization_policies(client, &ns, &root).await },
             |(_, missing)| missing.clone(),
             move |result| AppEvent::Authz(ticket, result),
+        );
+    }
+
+    pub(super) fn spawn_ambient_fetch(&mut self) {
+        let Some(w) = self.selected_workload.clone() else {
+            return;
+        };
+        if !self.is_ambient(&w) {
+            return;
+        }
+        let key = format!("{}/{}", w.namespace, w.name);
+        let Some(ticket) = self.ambient.start(&key) else {
+            return;
+        };
+        let client = self.client.clone();
+        let istiod = self.profile.istiod_namespace.clone();
+        let root = self.profile.root_namespace.clone();
+        let command = format!(
+            "kubectl get ns {ns} --show-labels; kubectl get svc,gtw -n {ns} -o yaml; \
+             kubectl get gatewayclass --show-labels; kubectl get pods -A -l app=ztunnel -o wide",
+            ns = w.namespace
+        );
+        self.spawn_logged(
+            (command, false),
+            async move { Ok(k8s::gather_ambient(client, w, istiod, root).await) },
+            |ev| (!ev.missing.is_empty()).then(|| ev.missing.join("; ")),
+            move |result| AppEvent::Ambient(ticket, result),
         );
     }
 
@@ -488,6 +523,7 @@ impl App {
         if self.detail_tab == ACCESS_TAB {
             self.spawn_authz_fetch();
             self.spawn_peer_auth_fetch();
+            self.spawn_ambient_fetch();
         }
 
         if self.detail_tab == MTLS_TAB {

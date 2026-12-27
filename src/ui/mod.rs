@@ -1,6 +1,7 @@
 //! Renders the app. Reads the state and draws it; decides nothing.
 
 mod access;
+mod ambient;
 mod analyze;
 mod command_log;
 mod copy;

@@ -32,6 +32,7 @@ pub use whereis::{RegistryReading, WhereIs};
 use crate::commands::CommandLog;
 use crate::config::{Custom, Detected, MeshProfile, Setting};
 use crate::k8s::{self, ClusterInfo, IstioResource, NamespaceInfo, WorkloadInfo};
+use crate::mesh::ambient;
 use crate::mesh::analyze::AnalyzeMessage;
 use crate::mesh::authz::AuthzPolicy;
 use crate::mesh::diagnose::Diagnosis;
@@ -233,6 +234,8 @@ pub struct App {
     pub access_cursor: usize,
     /// Where `selected_resource` was opened from, if not from its panel.
     pub opened_from: Option<OpenedFrom>,
+    /// What else enforces policies on the open pod, in ambient mode.
+    pub ambient: Loaded<ambient::Evidence>,
     /// Whether the proxies of the selected namespace are up to date.
     pub sync: Loaded<Vec<ProxyStatus>>,
     /// istiod did not answer: ask `istioctl` until the next refresh.
@@ -319,6 +322,7 @@ impl App {
             access_cursor: 0,
             opened_from: None,
             analysis: Analysis::default(),
+            ambient: Loaded::default(),
             sync: Loaded::default(),
             sync_from_istioctl: false,
             err: None,

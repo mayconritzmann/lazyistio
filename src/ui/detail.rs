@@ -513,6 +513,25 @@ pub(super) fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 pub(super) fn detail_body(app: &App, max: usize) -> Vec<Line<'static>> {
+    if app
+        .selected_workload
+        .as_ref()
+        .is_some_and(|w| app.is_ambient(w))
+    {
+        let more = "its data is in ztunnel and in the waypoint, which this tab does not cover \
+                    yet. Access, 5, does";
+        return [
+            wrap_line(
+                Line::from(fg(
+                    "this pod has no Envoy of its own: it is in ambient mode",
+                    theme::PURPLE,
+                )),
+                max,
+            ),
+            wrap_line(hint(more), max),
+        ]
+        .concat();
+    }
     match app.detail_tab {
         // With the config at hand, `routes_view` and `xds_view` take over.
         0 | XDS_TAB => config_dump_pending(app),

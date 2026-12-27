@@ -7,7 +7,7 @@ use super::text::{
 };
 use super::theme;
 use crate::app::{App, ClusterState, Focus};
-use crate::k8s::{self, Injection, WorkloadInfo};
+use crate::k8s::{self, DataPlane, Injection, WorkloadInfo};
 use crate::mesh::xds::SyncStatus;
 use crate::palette;
 use ratatui::Frame;
@@ -181,6 +181,13 @@ pub(super) fn workload_status(
     w: &WorkloadInfo,
     sync: Option<&SyncStatus>,
 ) -> (String, Color, bool) {
+    match app.data_plane(w) {
+        DataPlane::Ambient => return ("ambient".to_string(), theme::PURPLE, false),
+        DataPlane::Pending => return ("▲ ambient pending".to_string(), theme::YELLOW, false),
+        DataPlane::NotEnrolled => return ("✗ NOT ENROLLED".to_string(), theme::RED, true),
+        DataPlane::HostNetwork => return ("host network".to_string(), theme::GRAY, false),
+        DataPlane::Sidecar | DataPlane::Outside => {}
+    }
     if !w.has_sidecar {
         let ambient = app.selected_ns_ambient().unwrap_or(false);
         // Ambient namespaces are exempt: ztunnel runs on the node, so no
@@ -190,8 +197,6 @@ pub(super) fn workload_status(
             .is_some_and(|inj| k8s::highlight_missing_sidecar(inj, w.has_sidecar, ambient));
         return if missing {
             ("✗ NO SIDECAR".to_string(), theme::RED, true)
-        } else if ambient {
-            ("ambient".to_string(), theme::PURPLE, false)
         } else {
             ("no sidecar".to_string(), theme::GRAY, false)
         };
