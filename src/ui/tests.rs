@@ -481,7 +481,7 @@ async fn screens_show_what_matters(
     row(&screen, "▸ product");
     row(&screen, "✗ NO SIDECAR");
     row(&screen, "VS  ");
-    row(&screen, "q quit");
+    row(&screen, "ctrl+d quit");
     // The active tab is always spelled out.
     let (full, short) = TABS[tab];
     assert!(screen.contains(full) || screen.contains(short), "{screen}");
@@ -900,7 +900,7 @@ async fn screens_of_a_request(
         row(&screen, "503 UH  GET /reviews/0");
         row(&screen, "Subset v3 selects no pods");
         row(&screen, "✗ endpoints    0/1 healthy");
-        row(&screen, "q quit");
+        row(&screen, "ctrl+d quit");
     } else {
         row(&screen, "no_healthy_upstream");
         row(&screen, "request id");
@@ -976,7 +976,7 @@ async fn screens_of_a_resource(
     row(&screen, if tab == 0 { "created" } else { "apiVersion: " });
     row(&screen, "1 Details  2 YAML");
     row(&screen, "esc close");
-    row(&screen, "q quit");
+    row(&screen, "ctrl+d quit");
 }
 
 #[tokio::test]
@@ -4007,5 +4007,12 @@ async fn ctrl_d_quits_from_anywhere() {
         let mut app = app();
         assert!(!press(&mut app, before));
         assert!(app.on_key(ctrl_d), "after {before:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_bottom_line_tells_how_to_quit() {
+    for (w, h) in [(80, 24), (120, 36), (180, 50)] {
+        row(&draw(&mut app(), w, h), "ctrl+d quit");
     }
 }

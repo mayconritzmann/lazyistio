@@ -238,7 +238,7 @@ pub(super) fn hints(app: &mut App) -> Vec<(String, String)> {
         ("tab", "panel"),
         ("r", "refresh"),
         ("?", "help"),
-        ("q", "quit"),
+        ("ctrl+d", "quit"),
     ]);
     keys.into_iter()
         .map(|(k, a)| (k.to_string(), a.to_string()))
