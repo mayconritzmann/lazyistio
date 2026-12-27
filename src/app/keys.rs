@@ -413,11 +413,10 @@ impl App {
         }
         // The splash has nothing to navigate yet.
         let ready = !self.starting() || self.config_cursor.is_some();
-        if !ready && !matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
+        if !ready && key.code != KeyCode::Esc {
             return false;
         }
         match key.code {
-            KeyCode::Char('q') => return true,
             // Nothing to lose on the splash, nor room for the hint.
             KeyCode::Esc if !ready => return true,
             KeyCode::Esc => self.quit_asked = (!self.close_top()).then(Instant::now),

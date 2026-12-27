@@ -173,7 +173,7 @@ Choose a namespace, then a workload, and press `Enter`.
 | `y` | copy what is selected |
 | `?` | help for the current screen |
 | `Esc` | go back; twice in a row with nothing left, quit |
-| `Ctrl+D` / `q` | quit |
+| `Ctrl+D` | quit |
 
 All the keys and commands are in the [guide](docs/guide.md#keys).
 

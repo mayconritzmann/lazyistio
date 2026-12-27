@@ -1474,7 +1474,8 @@ async fn a_refresh_keeps_the_screen_and_the_splash_takes_no_keys() {
     let focus = app.focus;
     assert!(!press(&mut app, "\t3:y"));
     assert!(app.focus == focus && app.detail_tab == 0 && app.prompt.is_none());
-    assert!(press(&mut app, "q"));
+    assert!(!press(&mut app, "q"));
+    assert!(press(&mut app, "\x1b"));
 }
 
 /// The settings view open, storing in a file of its own.
@@ -3994,8 +3995,15 @@ async fn esc_twice_quits() {
     assert!(!draw(&mut app, 120, 36).contains(AGAIN));
     assert!(!press(&mut app, "\x1b"));
     assert!(press(&mut app, "\x1b"));
+}
 
-    assert!(press(&mut app, "q"));
+#[tokio::test]
+async fn q_alone_does_not_quit() {
+    let mut app = app();
+    assert!(!press(&mut app, "q"));
+    assert!(!press(&mut app, "\x1bq"));
+    // Typed on purpose, it does.
+    assert!(press(&mut app, ":q\n"));
 }
 
 #[tokio::test]

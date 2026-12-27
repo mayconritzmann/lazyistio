@@ -283,7 +283,7 @@ Panels on the left choose, the one on the right shows. lazyistio only reads: not
 - 1-7 | tabs of the open pod, from any panel
 - e s w | with Routes open, from any panel: other side, simulate, where
 - ? | this help
-- ctrl+d q | quit; ctrl+d also while typing
+- ctrl+d | quit, also while typing
 ## Symbols
 - ● ✓ | healthy, allowed, up to date
 - ▲ | needs attention
