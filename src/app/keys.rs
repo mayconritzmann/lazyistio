@@ -394,7 +394,10 @@ impl App {
             return self.on_prompt_key(key);
         }
         if std::mem::take(&mut self.confirm_quit) {
-            return matches!(key.code, KeyCode::Char('y' | 'Y' | 'q') | KeyCode::Enter);
+            return matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('y' | 'Y' | 'q')
+            );
         }
         // The splash has nothing to navigate yet.
         let ready = !self.starting() || self.config_cursor.is_some();

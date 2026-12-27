@@ -3975,9 +3975,11 @@ async fn esc_asks_before_it_quits() {
     let mut app = app();
     for (w, h) in [(80, 24), (120, 36)] {
         assert!(!press(&mut app, "\x1b"));
-        row(&draw(&mut app, w, h), "quit lazyistio?  y yes  esc no");
-        // Esc once too often does not quit either.
-        assert!(!press(&mut app, "\x1b"));
+        row(
+            &draw(&mut app, w, h),
+            "quit lazyistio?  esc y yes  any other key no",
+        );
+        assert!(!press(&mut app, "n"));
         assert!(!draw(&mut app, w, h).contains(ASKED));
     }
 
@@ -3987,7 +3989,7 @@ async fn esc_asks_before_it_quits() {
     assert_eq!(app.focus, focus);
     assert!(!draw(&mut app, 120, 36).contains(ASKED));
 
-    for yes in ["\x1by", "\x1bY", "\x1b\n", "\x1bq", "q"] {
+    for yes in ["\x1b\x1b", "\x1by", "\x1bY", "\x1b\n", "\x1bq", "q"] {
         assert!(press(&mut app, yes), "{yes:?}");
     }
 }

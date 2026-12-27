@@ -87,9 +87,9 @@ pub(super) fn render_hints(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.confirm_quit {
         let line = Line::from(vec![
             fg(" quit lazyistio?", theme::YELLOW),
-            bold("  y", theme::BLUE),
+            bold("  esc y", theme::BLUE),
             fg(" yes", theme::GRAY),
-            bold("  esc", theme::BLUE),
+            bold("  any other key", theme::BLUE),
             fg(" no", theme::GRAY),
         ]);
         frame.render_widget(Paragraph::new(line), area);
