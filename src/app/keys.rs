@@ -6,6 +6,7 @@ use crate::palette::{self, Command, Names, Suggestion};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
+use std::time::{Duration, Instant};
 
 const PAGE: i32 = 15;
 
@@ -21,6 +22,9 @@ pub(super) fn step(state: &mut ListState, len: usize, delta: i32) {
     };
     state.select(Some(next));
 }
+
+/// How long the first Esc waits for the one that quits.
+const QUIT_WINDOW: Duration = Duration::from_secs(2);
 
 impl App {
     /// Show one kind of resource, or all. True if that changes anything.
@@ -387,17 +391,25 @@ impl App {
         false
     }
 
+    /// Forget a first Esc that no other followed. True when there was one.
+    pub fn expire_quit(&mut self, now: Instant) -> bool {
+        self.quit_asked
+            .take_if(|at| now.saturating_duration_since(*at) >= QUIT_WINDOW)
+            .is_some()
+    }
+
     /// Handle a key press. True quits the app.
     pub fn on_key(&mut self, key: KeyEvent) -> bool {
         self.notice = None;
+        if key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return true;
+        }
         if self.prompt.is_some() {
             return self.on_prompt_key(key);
         }
-        if std::mem::take(&mut self.confirm_quit) {
-            return matches!(
-                key.code,
-                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('y' | 'Y' | 'q')
-            );
+        self.expire_quit(Instant::now());
+        if self.quit_asked.take().is_some() && key.code == KeyCode::Esc {
+            return true;
         }
         // The splash has nothing to navigate yet.
         let ready = !self.starting() || self.config_cursor.is_some();
@@ -406,9 +418,9 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => return true,
-            // Nothing to lose on the splash, nor room to ask.
+            // Nothing to lose on the splash, nor room for the hint.
             KeyCode::Esc if !ready => return true,
-            KeyCode::Esc => self.confirm_quit = !self.close_top(),
+            KeyCode::Esc => self.quit_asked = (!self.close_top()).then(Instant::now),
             KeyCode::Char('?') if self.help.is_some() => {
                 self.close_help();
             }

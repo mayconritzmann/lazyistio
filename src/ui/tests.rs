@@ -1798,7 +1798,7 @@ async fn resources_are_separated_by_kind() {
     assert!(!press(&mut app, "\x1b"));
     assert!(!press(&mut app, "\x1b"));
     assert_eq!(app.resource_kind, None);
-    assert!(press(&mut app, "\x1by"));
+    assert!(press(&mut app, "\x1b\x1b"));
 
     press(&mut app, ":ef\n");
     row(&draw(&mut app, 120, 50), "no EnvoyFilter in this namespace");
@@ -2097,7 +2097,7 @@ async fn pushes_can_be_narrowed_opened_and_copied() {
     assert!(!press(&mut app, "\x1b"));
     assert_eq!(app.pushed_kind, None);
     assert!(!draw(&mut app, 120, 36).contains("rejected"));
-    assert!(press(&mut app, "\x1by"));
+    assert!(press(&mut app, "\x1b\x1b"));
 }
 
 const CALM: &str = "\
@@ -3970,26 +3970,42 @@ async fn a_deny_without_effect_is_no_caveat() {
 }
 
 #[tokio::test]
-async fn esc_asks_before_it_quits() {
-    const ASKED: &str = "quit lazyistio?";
+async fn esc_twice_quits() {
+    use std::time::{Duration, Instant};
+
+    const AGAIN: &str = "press esc again to quit";
     let mut app = app();
     for (w, h) in [(80, 24), (120, 36)] {
         assert!(!press(&mut app, "\x1b"));
-        row(
-            &draw(&mut app, w, h),
-            "quit lazyistio?  esc y yes  any other key no",
-        );
-        assert!(!press(&mut app, "n"));
-        assert!(!draw(&mut app, w, h).contains(ASKED));
+        row(&draw(&mut app, w, h), AGAIN);
+
+        // Too late: the hint goes away, and the next Esc is a first one.
+        let now = Instant::now();
+        assert!(!app.expire_quit(now));
+        assert!(app.expire_quit(now + Duration::from_secs(3)));
+        assert!(!app.expire_quit(now + Duration::from_secs(3)));
+        assert!(!draw(&mut app, w, h).contains(AGAIN));
     }
 
-    // Any other key is a no, and does nothing else.
+    // Any other key does what it always does, and the count starts over.
     let focus = app.focus;
     assert!(!press(&mut app, "\x1b\t"));
-    assert_eq!(app.focus, focus);
-    assert!(!draw(&mut app, 120, 36).contains(ASKED));
+    assert_ne!(app.focus, focus);
+    assert!(!draw(&mut app, 120, 36).contains(AGAIN));
+    assert!(!press(&mut app, "\x1b"));
+    assert!(press(&mut app, "\x1b"));
 
-    for yes in ["\x1b\x1b", "\x1by", "\x1bY", "\x1b\n", "\x1bq", "q"] {
-        assert!(press(&mut app, yes), "{yes:?}");
+    assert!(press(&mut app, "q"));
+}
+
+#[tokio::test]
+async fn ctrl_d_quits_from_anywhere() {
+    let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    // On a panel, typing a command, typing a filter, and in the settings,
+    // where d alone resets a value.
+    for before in ["", ":ns", "/abc", ":config\n"] {
+        let mut app = app();
+        assert!(!press(&mut app, before));
+        assert!(app.on_key(ctrl_d), "after {before:?}");
     }
 }

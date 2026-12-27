@@ -59,6 +59,7 @@ pub async fn run(terminal: &mut DefaultTerminal, cluster: Connection) -> anyhow:
         }
 
         dirty |= app.sync_namespace(Instant::now());
+        dirty |= app.expire_quit(Instant::now());
 
         app.fetch_what_shows();
 

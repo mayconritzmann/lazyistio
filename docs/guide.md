@@ -13,8 +13,8 @@ Everything lazyistio shows and how it gets there. For an overview, see the
 
 | Key                 | Action                                  |
 | ------------------- | --------------------------------------- |
-| `q`                 | quit                                    |
-| `Esc`               | close what is open, clear filters, then ask to quit (`Esc` again: yes) |
+| `q` / `Ctrl+D`      | quit (`Ctrl+D` also while typing)       |
+| `Esc`               | close what is open, clear filters; twice in a row with nothing left, quit |
 | `e`                 | Routes: switch between Outbound and Inbound |
 | `r`                 | refresh (re-fetch resources)            |
 | `Tab` / `→`         | next panel                              |

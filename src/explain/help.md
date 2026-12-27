@@ -277,13 +277,13 @@ Panels on the left choose, the one on the right shows. lazyistio only reads: not
 - shift+tab ← | previous panel
 - pgup pgdn | move 15 rows
 - : | go to anything; with nothing typed, it lists every command
-- esc | go back one step, clear the filter, then ask to quit (esc again: yes)
+- esc | go back one step, clear the filter; twice in a row with nothing left, quit
 - y | copy what is selected
 - r | read again
 - 1-7 | tabs of the open pod, from any panel
 - e s w | with Routes open, from any panel: other side, simulate, where
 - ? | this help
-- q | quit
+- q ctrl+d | quit; ctrl+d also while typing
 ## Symbols
 - ● ✓ | healthy, allowed, up to date
 - ▲ | needs attention
