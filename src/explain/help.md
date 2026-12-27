@@ -231,7 +231,7 @@ Hosts and routes in the Envoy of one ready pod of this gateway, and where each o
 - esc | back to the gateways
 
 # istiod | istiod
-Health of the control plane, from its own metrics: replicas, connected proxies, rejected configuration and how long pushes take. Read when opened, and again with r. The second reading tells what is happening now from what happened before.
+Health of the control plane, from its own metrics: replicas, connected proxies, rejected configuration and how long pushes take (push p99: 99% of them get from a change to the proxy within that). Read when opened, and again with r. The second reading tells what is happening now from what happened before.
 ## Keys
 - ↑↓ | scroll
 - esc | close

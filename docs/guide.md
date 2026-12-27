@@ -184,7 +184,8 @@ mistaken for current ones.
 
 - Replicas: connected proxies, uptime, restarts, memory, version. Warns when the
   proxies are concentrated in one replica.
-- Delivery: how long changes take to reach the proxies, rejected updates and by
+- Delivery: `push p99`, the time in which 99% of the pushes got from a change to
+  the proxies (`pilot_proxy_convergence_time`), and p50; rejected updates and by
   which pod, push errors, size of the configuration.
 - Activity: pushes by type, what triggered them, what istiod received.
 - Configuration conflicts istiod had to resolve, and resources its webhook

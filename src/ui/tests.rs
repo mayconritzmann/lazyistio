@@ -2149,7 +2149,7 @@ async fn screens_of_istiod(#[values((80, 24), (120, 36), (180, 50))] (w, h): (u1
         "{screen}"
     );
     row(&screen, "▲ the results below cover 1 of 2");
-    row(&screen, "● propagation");
+    row(&screen, "● push p99     ≤ 0.5s");
     row(&screen, "08:00 UTC · r reads again");
 
     let worse = format!(
