@@ -277,7 +277,7 @@ Panels on the left choose, the one on the right shows. lazyistio only reads: not
 - shift+tab ← | previous panel
 - pgup pgdn | move 15 rows
 - : | go to anything; with nothing typed, it lists every command
-- esc | go back one step, clear the filter, quit
+- esc | go back one step, clear the filter, then ask to quit
 - y | copy what is selected
 - r | read again
 - 1-7 | tabs of the open pod, from any panel

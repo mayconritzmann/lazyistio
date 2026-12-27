@@ -1010,7 +1010,7 @@ async fn open_resource_follows_the_cursor_and_closes_to_the_workload() {
         &draw(&mut app, 120, 36),
         " productpage-v1-54bb874995-r4t6h ",
     );
-    // Nothing left to close: Esc quits from here.
+    // Nothing left to close: Esc asks to quit from here.
     assert!(!app.close_resource());
 }
 
@@ -1798,7 +1798,7 @@ async fn resources_are_separated_by_kind() {
     assert!(!press(&mut app, "\x1b"));
     assert!(!press(&mut app, "\x1b"));
     assert_eq!(app.resource_kind, None);
-    assert!(press(&mut app, "\x1b"));
+    assert!(press(&mut app, "\x1by"));
 
     press(&mut app, ":ef\n");
     row(&draw(&mut app, 120, 50), "no EnvoyFilter in this namespace");
@@ -2097,7 +2097,7 @@ async fn pushes_can_be_narrowed_opened_and_copied() {
     assert!(!press(&mut app, "\x1b"));
     assert_eq!(app.pushed_kind, None);
     assert!(!draw(&mut app, 120, 36).contains("rejected"));
-    assert!(press(&mut app, "\x1b"));
+    assert!(press(&mut app, "\x1by"));
 }
 
 const CALM: &str = "\
@@ -3967,4 +3967,27 @@ async fn a_deny_without_effect_is_no_caveat() {
         &copied(&mut app).1,
         "allowed, unless one of the DENY rules above matches",
     );
+}
+
+#[tokio::test]
+async fn esc_asks_before_it_quits() {
+    const ASKED: &str = "quit lazyistio?";
+    let mut app = app();
+    for (w, h) in [(80, 24), (120, 36)] {
+        assert!(!press(&mut app, "\x1b"));
+        row(&draw(&mut app, w, h), "quit lazyistio?  y yes  esc no");
+        // Esc once too often does not quit either.
+        assert!(!press(&mut app, "\x1b"));
+        assert!(!draw(&mut app, w, h).contains(ASKED));
+    }
+
+    // Any other key is a no, and does nothing else.
+    let focus = app.focus;
+    assert!(!press(&mut app, "\x1b\t"));
+    assert_eq!(app.focus, focus);
+    assert!(!draw(&mut app, 120, 36).contains(ASKED));
+
+    for yes in ["\x1by", "\x1bY", "\x1b\n", "\x1bq", "q"] {
+        assert!(press(&mut app, yes), "{yes:?}");
+    }
 }

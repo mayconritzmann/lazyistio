@@ -393,6 +393,9 @@ impl App {
         if self.prompt.is_some() {
             return self.on_prompt_key(key);
         }
+        if std::mem::take(&mut self.confirm_quit) {
+            return matches!(key.code, KeyCode::Char('y' | 'Y' | 'q') | KeyCode::Enter);
+        }
         // The splash has nothing to navigate yet.
         let ready = !self.starting() || self.config_cursor.is_some();
         if !ready && !matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
@@ -400,7 +403,9 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => return true,
-            KeyCode::Esc => return !self.close_top(),
+            // Nothing to lose on the splash, nor room to ask.
+            KeyCode::Esc if !ready => return true,
+            KeyCode::Esc => self.confirm_quit = !self.close_top(),
             KeyCode::Char('?') if self.help.is_some() => {
                 self.close_help();
             }

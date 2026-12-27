@@ -84,6 +84,17 @@ pub(super) fn render_prompt(frame: &mut Frame, app: &App, prompt: &Prompt, main:
 
 /// Key hints for what the focused panel can do right now.
 pub(super) fn render_hints(frame: &mut Frame, app: &mut App, area: Rect) {
+    if app.confirm_quit {
+        let line = Line::from(vec![
+            fg(" quit lazyistio?", theme::YELLOW),
+            bold("  y", theme::BLUE),
+            fg(" yes", theme::GRAY),
+            bold("  esc", theme::BLUE),
+            fg(" no", theme::GRAY),
+        ]);
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
     if let Some(notice) = &app.notice {
         let line = match notice {
             Ok(text) => fg(format!(" ✓ {text}"), theme::GREEN),
