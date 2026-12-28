@@ -1,0 +1,35 @@
+# The flake builds, and passes the tests, on the systems the README names.
+name: Nix
+
+on:
+  push:
+    branches: [main]
+    paths: [flake.*, Cargo.*, "src/**", .github/workflows/nix.yml]
+  pull_request:
+    paths: [flake.*, Cargo.*, "src/**", .github/workflows/nix.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Nix (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix build --print-build-logs
+      - run: ./result/bin/lazyistio --version
+      - run: nix develop --command cargo --version
