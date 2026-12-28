@@ -1,4 +1,5 @@
 /target
+/result
 .idea/
 *.iml
 tmp/

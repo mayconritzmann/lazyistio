@@ -137,6 +137,14 @@ sudo mv lazyistio /usr/local/bin/
 All the files, with their checksums, are in the
 [releases](https://github.com/sied95/lazyistio/releases).
 
+With [Nix](https://nixos.org) and flakes enabled, on Linux and on Macs with Apple
+silicon, try it without installing, or keep it:
+
+```sh
+nix run github:sied95/lazyistio
+nix profile install github:sied95/lazyistio
+```
+
 Or build it from a clone of this repository, with [Rust](https://rustup.rs) 1.89 or
 later:
 
@@ -233,6 +241,8 @@ cargo test                                 # no cluster needed
 lab/up.sh && cargo test e2e -- --ignored   # the whole app, against the lab cluster
 cargo clippy --all-targets
 ```
+
+`nix develop` opens a shell with Rust and what the lab needs, except Docker.
 
 | Path | What is there |
 | --- | --- |
