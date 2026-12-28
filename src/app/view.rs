@@ -15,10 +15,12 @@ pub(super) fn has_text(text: &str, filter: &str) -> bool {
 }
 
 /// By host, match, destination or VirtualService.
-pub(super) fn route_has_text(r: &RouteRow, filter: &str) -> bool {
+/// Names of `home` also count the way they are shown.
+pub(super) fn route_has_text(r: &RouteRow, filter: &str, home: &str) -> bool {
     let destinations = envoy::destinations(&r.route);
     let source = r.route.virtual_service.as_ref();
     has_text(&r.vhost, filter)
+        || has_text(&envoy::short_vhost(&r.vhost, home), filter)
         || has_text(&r.route.match_, filter)
         || destinations.iter().any(|d| has_text(&d.cluster, filter))
         || source.is_some_and(|(_, vs)| has_text(vs, filter))
@@ -115,6 +117,12 @@ impl App {
         (0..self.namespaces.len())
             .filter(|i| has_text(&self.namespaces[*i].name, &self.filters.namespaces))
             .collect()
+    }
+
+    /// Namespace of the open workload: names in it are shown without it.
+    pub fn home_namespace(&self) -> &str {
+        let workload = self.selected_workload.as_ref();
+        workload.map_or("", |w| w.namespace.as_str())
     }
 
     /// Whether the pods of a destination are gateways. `None` when they were not
@@ -282,7 +290,7 @@ impl App {
 
     pub fn visible_routes(&self) -> Vec<&RouteRow> {
         let rows = self.envoy.iter().flat_map(|e| &e.routes);
-        rows.filter(|r| route_has_text(r, &self.filters.routes))
+        rows.filter(|r| route_has_text(r, &self.filters.routes, self.home_namespace()))
             .collect()
     }
 
@@ -291,12 +299,12 @@ impl App {
     pub fn table_rows(&self) -> (Vec<TableRow<'_>>, usize) {
         let (rows, cursor) = if self.show_inbound {
             let own = self.envoy.as_ref().map_or(&[][..], |e| &e.routes);
-            let ns = self.selected_workload.as_ref().map_or("", |w| &w.namespace);
+            let home = self.home_namespace();
             let mut rows = self
                 .inbound
                 .as_ref()
-                .map_or_else(Vec::new, |found| inbound::table(found, own, ns));
-            rows.retain(|r| route_has_text(&r.route, &self.filters.routes));
+                .map_or_else(Vec::new, |found| inbound::table(found, own, home));
+            rows.retain(|r| route_has_text(&r.route, &self.filters.routes, home));
             (rows, self.inbound_cursor)
         } else {
             let own = |route| TableRow {

@@ -2,7 +2,7 @@
 
 use super::detail::home_namespace;
 use super::routes::{envoy_answer, health_span, known_health, missing};
-use super::text::{Lines, bold, cell, fg, heading, hint, short_resource, short_vhost, width};
+use super::text::{Lines, bold, cell, fg, heading, hint, short_resource, width};
 use super::theme;
 use crate::app::{App, Gate, Place, Reach, Remote, Simulation};
 use crate::mesh::authz::Decision;
@@ -676,7 +676,7 @@ fn push_route(text: &mut Lines, r: &Resolution, home: &str) {
         "✓",
         theme::GREEN,
         "host",
-        vec![Span::raw(short_vhost(vhost, home)), config],
+        vec![Span::raw(envoy::short_vhost(vhost, home)), config],
     ));
     let label = |l: &str| {
         if l.is_empty() {

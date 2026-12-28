@@ -545,7 +545,5 @@ pub(super) fn config_dump_pending(app: &App) -> Vec<Line<'static>> {
 
 /// Namespace the detail view looks from; hosts in it are shown unqualified.
 pub(super) fn home_namespace(app: &App) -> &str {
-    app.selected_workload
-        .as_ref()
-        .map_or("", |w| w.namespace.as_str())
+    app.home_namespace()
 }

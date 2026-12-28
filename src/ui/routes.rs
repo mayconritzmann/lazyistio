@@ -2,8 +2,7 @@
 
 use super::detail::home_namespace;
 use super::text::{
-    Lines, TableView, bold, cell, dashed_box, fg, heading, hint, short_resource, short_vhost,
-    truncate, width,
+    Lines, TableView, bold, cell, dashed_box, fg, heading, hint, short_resource, truncate, width,
 };
 use super::theme;
 use crate::app::{App, Place};
@@ -181,7 +180,7 @@ pub(super) fn routes_view(app: &App, max: usize) -> TableView {
         let host = if full {
             r.vhost.clone()
         } else {
-            short_vhost(&r.vhost, home)
+            envoy::short_vhost(&r.vhost, home)
         };
         match r.merged {
             0 => host,
@@ -542,7 +541,7 @@ pub(super) fn path_lines(
     let host = match r.vhost.as_str() {
         "allow_any" => "an unknown host".to_string(),
         "block_all" => "an unknown host (blocked)".to_string(),
-        host => short_vhost(host, home),
+        host => envoy::short_vhost(host, home),
     };
     let name = app.selected_workload.as_ref().map_or("?", |w| w.owner());
     let mutual = match item.from {
@@ -642,7 +641,7 @@ pub(super) fn path_lines(
             let vhost = if used + width(&r.vhost) <= inner {
                 r.vhost.clone()
             } else {
-                short_vhost(&r.vhost, home)
+                envoy::short_vhost(&r.vhost, home)
             };
             step(
                 "route",

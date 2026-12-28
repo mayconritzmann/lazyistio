@@ -1,7 +1,6 @@
 //! Text building blocks: colors, widths, wrapping, panels.
 
 use super::theme;
-use crate::mesh::envoy;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -207,14 +206,6 @@ pub(super) fn error_line(err: &str) -> Line<'static> {
 
 pub(super) fn hint(text: impl Into<String>) -> Line<'static> {
     Line::from(fg(text, theme::GRAY))
-}
-
-/// `reviews.default.svc.cluster.local:9080` -> `reviews:9080`.
-pub(super) fn short_vhost(vhost: &str, home: &str) -> String {
-    match vhost.rsplit_once(':') {
-        Some((host, port)) => format!("{}:{port}", envoy::short_service(host, home)),
-        None => envoy::short_service(vhost, home),
-    }
 }
 
 /// `name`, or `ns/name` when the resource lives in another namespace.

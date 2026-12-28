@@ -50,7 +50,8 @@ impl App {
             .filter_map(|r| r.rows.as_ref()?.as_ref().ok())
             .flatten();
         let filter = &self.filters.gateway_routes;
-        rows.filter(|r| route_has_text(r, filter)).collect()
+        rows.filter(|r| route_has_text(r, filter, self.home_namespace()))
+            .collect()
     }
 
     pub(super) fn open_gateways(&mut self) {

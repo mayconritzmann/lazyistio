@@ -739,6 +739,9 @@ async fn routes_can_be_filtered_and_survive_a_refresh() {
         &draw(&mut app, 120, 36),
         "When this pod calls details:9080  all requests",
     );
+    // The way it is on screen, port included.
+    press(&mut app, "/\x08\x08\x08\x08\x08\x08\x08details:9080\n");
+    assert_eq!(app.visible_routes().len(), 1);
     press(&mut app, "\x1b");
     app.routes_cursor = 2;
     app.set_envoy(envoy::EnvoyView::new(&config_dump()));

@@ -738,6 +738,14 @@ pub fn short_service(host: &str, from_namespace: &str) -> String {
     }
 }
 
+/// `reviews.default.svc.cluster.local:9080` -> `reviews:9080`.
+pub fn short_vhost(vhost: &str, home: &str) -> String {
+    match vhost.rsplit_once(':') {
+        Some((host, port)) => format!("{}:{port}", short_service(host, home)),
+        None => short_service(vhost, home),
+    }
+}
+
 /// Readable form of an Istio cluster name:
 /// `outbound|9080|v1|reviews.default.svc.cluster.local` -> `reviews · v1 :9080`.
 /// Names that do not follow the convention are returned untouched.
