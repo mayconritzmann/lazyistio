@@ -1,7 +1,7 @@
 //! Simulation view: where a request would go, and why.
 
 use super::detail::home_namespace;
-use super::routes::{envoy_answer, health_span, is_gateway, known_health, missing};
+use super::routes::{envoy_answer, health_span, known_health, missing};
 use super::text::{Lines, bold, cell, fg, heading, hint, short_resource, short_vhost, width};
 use super::theme;
 use crate::app::{App, Gate, Place, Reach, Remote, Simulation};
@@ -797,7 +797,7 @@ fn push_destinations(text: &mut Lines, app: &App, s: &Simulation, dests: &[PathD
             if !opaque || s.route.as_ref().is_some_and(|r| r.east_west.is_some()) {
                 push_reach(text, &app.reach(s, &d.cluster));
             }
-            if !s.through_gateway && is_gateway(&d.cluster) {
+            if !s.through_gateway && app.is_gateway(&d.cluster) == Some(true) {
                 text.push(hint(
                     "    a gateway: where it sends the request next is not simulated",
                 ));

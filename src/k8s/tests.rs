@@ -22,6 +22,7 @@ use k8s_openapi::api::core::v1::{Container, Pod, PodSpec};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::Client;
 use kube::api::{Api, ListParams};
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -79,6 +80,19 @@ fn workload_from_pod_with_sidecar() {
     assert!(w.has_sidecar);
     assert_eq!(w.proxy_version.as_deref(), Some("1.29.2"));
     assert_eq!(w.service_account, "bookinfo-reviews");
+}
+
+#[rstest]
+#[case(&["proxy", "router", "--domain"], true)]
+#[case(&["proxy", "waypoint"], true)]
+#[case(&["proxy", "sidecar"], false)]
+#[case(&["router"], false)]
+#[case(&[], false)]
+fn a_gateway_is_known_by_what_its_proxy_runs(#[case] args: &[&str], #[case] expected: bool) {
+    let mut proxy = container("istio-proxy", Some("docker.io/istio/proxyv2:1.29.2"));
+    proxy.args = Some(args.iter().map(|a| a.to_string()).collect());
+    let pod = pod("shop", "payment-gateway-6c9-x2z4p", "sa", vec![proxy]);
+    assert_eq!(workload_from_pod(&pod).is_gateway, expected);
 }
 
 #[test]

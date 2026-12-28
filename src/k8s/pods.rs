@@ -4,7 +4,7 @@ use super::namespaces::{Injection, is_injected};
 use super::resources::to_map;
 use crate::mesh::diagnose::PodFacts;
 use anyhow::Result;
-use k8s_openapi::api::core::v1::Pod;
+use k8s_openapi::api::core::v1::{Container, Pod, PodSpec};
 use kube::Client;
 use kube::api::{Api, ListParams};
 use kube::runtime::{WatchStreamExt, watcher};
@@ -19,6 +19,8 @@ pub struct WorkloadInfo {
     pub namespace: String,
     pub name: String,
     pub has_sidecar: bool,
+    /// Its proxy is a gateway or a waypoint, and not the sidecar of an app.
+    pub is_gateway: bool,
     pub proxy_version: Option<String>,
     /// Identity of the workload in Istio.
     pub service_account: String,
@@ -49,23 +51,24 @@ impl WorkloadInfo {
     }
 }
 
-/// Image of the sidecar, if there is one. Since Istio 1.28 it is injected as an
-/// init container with `restartPolicy: Always`; gateways still have a regular
-/// one.
-pub(super) fn proxy_container_image(spec: &k8s_openapi::api::core::v1::PodSpec) -> Option<&str> {
-    if let Some(image) = spec
-        .containers
-        .iter()
-        .find(|c| c.name == ISTIO_PROXY_CONTAINER)
-        .and_then(|c| c.image.as_deref())
-    {
-        return Some(image);
-    }
-    spec.init_containers
-        .as_deref()?
-        .iter()
-        .find(|c| c.name == ISTIO_PROXY_CONTAINER)
-        .and_then(|c| c.image.as_deref())
+/// The container of the proxy, if there is one. Since Istio 1.28 a sidecar is
+/// injected as an init container with `restartPolicy: Always`; gateways still
+/// have a regular one.
+fn proxy_container(spec: &PodSpec) -> Option<&Container> {
+    let init = spec.init_containers.iter().flatten();
+    let mut all = spec.containers.iter().chain(init);
+    all.find(|c| c.name == ISTIO_PROXY_CONTAINER && c.image.is_some())
+}
+
+pub(super) fn proxy_container_image(spec: &PodSpec) -> Option<&str> {
+    proxy_container(spec)?.image.as_deref()
+}
+
+/// Istio starts the proxy as `proxy sidecar`, `proxy router` or
+/// `proxy waypoint`.
+fn is_gateway(spec: &PodSpec) -> bool {
+    let args = proxy_container(spec).and_then(|c| c.args.as_deref());
+    matches!(args, Some([proxy, role, ..]) if proxy == "proxy" && (role == "router" || role == "waypoint"))
 }
 
 pub fn workload_from_pod(pod: &Pod) -> WorkloadInfo {
@@ -83,6 +86,7 @@ pub fn workload_from_pod(pod: &Pod) -> WorkloadInfo {
         namespace,
         name,
         has_sidecar,
+        is_gateway: pod.spec.as_ref().is_some_and(is_gateway),
         proxy_version,
         service_account,
         labels: pod.metadata.labels.clone().unwrap_or_default(),

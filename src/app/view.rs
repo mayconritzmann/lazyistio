@@ -3,6 +3,7 @@
 use super::{App, LOGS_TAB, ROUTES_TAB};
 use crate::k8s::{self, IstioResource, WorkloadInfo};
 use crate::mesh::authz::Peer;
+use crate::mesh::diagnose;
 use crate::mesh::envoy::{self, EndpointEntry, RouteRow};
 use crate::mesh::inbound::{self, Origin, TableRow};
 use crate::palette::KINDS;
@@ -114,6 +115,29 @@ impl App {
         (0..self.namespaces.len())
             .filter(|i| has_text(&self.namespaces[*i].name, &self.filters.namespaces))
             .collect()
+    }
+
+    /// Whether the pods of a destination are gateways. `None` when they were not
+    /// read: Envoy does not tell, and the name of a Service proves nothing.
+    pub fn is_gateway(&self, cluster: &str) -> Option<bool> {
+        let any =
+            |pods: &[&WorkloadInfo]| (!pods.is_empty()).then(|| pods.iter().any(|p| p.is_gateway));
+        let evidence = self.simulation.as_ref().and_then(|s| s.evidence.as_ref());
+        let read = evidence.and_then(|e| {
+            let pods = e.pods.get(&diagnose::kubernetes_service(cluster)?)?;
+            any(&pods.as_ref().ok()?.iter().collect::<Vec<_>>())
+        });
+        read.or_else(|| {
+            let endpoints = self.envoy.as_ref()?.endpoints.iter();
+            let addresses: BTreeSet<&str> = endpoints
+                .filter(|e| e.cluster == cluster && !e.address.is_empty())
+                .map(|e| e.address.as_str())
+                .collect();
+            let here = self.workloads.iter();
+            any(&here
+                .filter(|w| addresses.contains(w.ip.as_str()))
+                .collect::<Vec<_>>())
+        })
     }
 
     /// Whether an endpoint stands for pods of another cluster or network: the

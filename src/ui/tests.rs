@@ -46,6 +46,7 @@ fn workload(name: &str, sa: &str, has_sidecar: bool) -> WorkloadInfo {
         namespace: "default".into(),
         name: name.into(),
         has_sidecar,
+        is_gateway: false,
         proxy_version: has_sidecar.then(|| "1.29.2".into()),
         service_account: sa.into(),
         // `reviews-v1-<hash>-<id>` -> app=reviews, version=v1.
@@ -2262,7 +2263,8 @@ async fn the_path_tells_who_is_at_the_other_end() {
     let mut app = app();
     let cluster = |host: &str| format!("outbound|80||{host}");
     let hosts = [
-        "istio-egressgateway.istio-system.svc.cluster.local",
+        "egress.default.svc.cluster.local",
+        "payment-gateway.shop.svc.cluster.local",
         "api.example.com",
         "a.default.svc.cluster.local",
         "b.default.svc.cluster.local",
@@ -2276,22 +2278,29 @@ async fn the_path_tells_who_is_at_the_other_end() {
         .collect();
     let eps: Vec<Value> = hosts
         .iter()
-        .map(|h| {
+        .enumerate()
+        .map(|(i, h)| {
             json!({"endpoint_config": {"cluster_name": cluster(h),
-        "endpoints": [{"lb_endpoints": [{"health_status": "HEALTHY"}]}]}})
+        "endpoints": [{"lb_endpoints": [{"health_status": "HEALTHY", "endpoint": {"address":
+            {"socket_address": {"address": format!("10.0.0.{i}"), "port_value": 80}}}}]}]}})
         })
         .collect();
     let mut view = envoy::EnvoyView::new(&json!({"configs": [
         {"dynamic_endpoint_configs": eps},
         {"dynamic_route_configs": [{"route_config": {"name": "80", "virtual_hosts": vhosts}}]}]}));
     view.outbound_tls = vec![
-        (cluster(hosts[2]), Outbound::Auto(1, 1)),
-        (cluster(hosts[3]), Outbound::Auto(0, 1)),
+        (cluster(hosts[1]), Outbound::Auto(1, 1)),
+        (cluster(hosts[3]), Outbound::Auto(1, 1)),
+        (cluster(hosts[4]), Outbound::Auto(0, 1)),
     ];
     app.envoy = Some(view);
+    app.workloads[0].ip = "10.0.0.0".into();
+    app.workloads[0].is_gateway = true;
     app.focus = Focus::Detail;
     for (host, expected) in hosts.iter().zip([
         "arrives at a gateway, which routes it further",
+        // Its pods are not known here, and a name is not enough.
+        "arrives at the other pod ",
         "arrives at a host outside the mesh, known through a ServiceEntry",
         "arrives at the other pod's sidecar ─▶ app",
         "arrives at the other pod's app directly: no sidecar",

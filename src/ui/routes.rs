@@ -797,15 +797,9 @@ pub(super) fn path_lines(
     text
 }
 
-/// Whether a cluster is a gateway. Istio does not tag them in the config: the
-/// name of the Service is what there is.
-pub(super) fn is_gateway(cluster: &str) -> bool {
-    envoy::parse_cluster_name(cluster).is_some_and(|c| {
-        let mut labels = c.fqdn.split('.');
-        let service = labels.next().unwrap_or("");
-        labels.nth(1) == Some("svc")
-            && (service.contains("gateway") || service.contains("waypoint"))
-    })
+fn named_like_a_gateway(fqdn: &str) -> bool {
+    let service = fqdn.split('.').next().unwrap_or_default();
+    service.contains("gateway") || service.contains("waypoint")
 }
 
 /// Who receives the request at the other end. `None` when nobody does.
@@ -853,8 +847,11 @@ fn arrival(app: &App, d: &PathDest, here: bool) -> Option<(String, Color)> {
             return plain(&format!("{here}{}", text.join("; ")));
         }
     }
-    if is_gateway(&d.cluster) {
-        return plain("a gateway, which routes it further");
+    match app.is_gateway(&d.cluster) {
+        Some(true) => return plain("a gateway, which routes it further"),
+        // Its pods were not read: the name is a reason not to claim more.
+        None if is_service && named_like_a_gateway(&fqdn) => return plain("the other pod"),
+        _ => {}
     }
     let tls = app
         .envoy
