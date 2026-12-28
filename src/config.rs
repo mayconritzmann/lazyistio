@@ -352,13 +352,18 @@ impl Default for MeshProfile {
 mod tests {
     use super::*;
     use rstest::rstest;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn values(v: &[&str]) -> Vec<String> {
         v.iter().map(|v| v.to_string()).collect()
     }
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lazyistio-{name}-{}", std::process::id()));
+    /// A file of its own for each call: tests run at the same time.
+    fn temp() -> PathBuf {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        let name = format!("lazyistio-config-{}-{call}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("lazyistio").join("config.yaml")
     }
@@ -407,7 +412,7 @@ mod tests {
 
     #[test]
     fn file_keeps_the_other_contexts() {
-        let path = temp("contexts");
+        let path = temp();
         assert_eq!(load(&path, "lab"), Ok(Custom::default()));
         let mut lab = Custom::default();
         for (setting, value) in [
@@ -434,7 +439,7 @@ mod tests {
     #[case("contexts:\n  lab:\n    logLines: 0\n")]
     #[case("contexts:\n  lab:\n    rootNamespace: \"a b\"\n")]
     fn a_file_with_mistakes_is_reported_and_left_alone(#[case] text: &str) {
-        let path = temp(&format!("broken-{}", text.len()));
+        let path = temp();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
         assert!(load(&path, "lab").is_err());
@@ -445,7 +450,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_linked_file_stays_a_link() {
-        let path = temp("link");
+        let path = temp();
         let real = path.parent().unwrap().join("dotfiles.yaml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&real, "# nothing yet\n").unwrap();
