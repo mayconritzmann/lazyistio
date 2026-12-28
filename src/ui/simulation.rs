@@ -159,7 +159,10 @@ pub(super) fn simulation_body(app: &App, s: &Simulation) -> Lines {
         }
     }
     text.push(Line::default());
-    text.push(hint("no traffic was sent · not simulated: EnvoyFilter, JWT validation, fault injection, timeouts"));
+    text.push(hint("no traffic was sent"));
+    text.push(hint(
+        "not simulated: EnvoyFilter, JWT, fault injection, timeouts",
+    ));
     text
 }
 
@@ -782,7 +785,7 @@ fn push_destinations(text: &mut Lines, app: &App, s: &Simulation, dests: &[PathD
             push_places(text, app, d);
             if d.weight > 0 && d.endpoints == Some((0, 0)) {
                 text.push(hint(
-                    "  istiod sent no endpoints for it: w tells in which clusters it runs",
+                    "    istiod sent no endpoints for it: w tells in which clusters it runs",
                 ));
             }
         }
@@ -796,7 +799,7 @@ fn push_destinations(text: &mut Lines, app: &App, s: &Simulation, dests: &[PathD
             }
             if !s.through_gateway && is_gateway(&d.cluster) {
                 text.push(hint(
-                    "  a gateway: where it sends the request next is not simulated",
+                    "    a gateway: where it sends the request next is not simulated",
                 ));
             }
         }
@@ -860,9 +863,9 @@ fn push_places(text: &mut Lines, app: &App, d: &PathDest) {
 
 fn push_reach(text: &mut Lines, reach: &Reach) {
     let gates = match reach {
-        Reach::Loading => return text.push(hint("  reading policies…")),
+        Reach::Loading => return text.push(hint("    reading policies…")),
         Reach::External => return text.push(hint(
-            "  known through a ServiceEntry, but runs outside the mesh: no policy applies there",
+            "    known through a ServiceEntry, but runs outside the mesh: no policy applies there",
         )),
         Reach::Unknown(why) => {
             return text.push(Line::from(fg(

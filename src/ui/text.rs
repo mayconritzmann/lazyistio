@@ -135,7 +135,8 @@ pub(super) fn row_width(area: Rect) -> usize {
 }
 
 /// Word-wrap to `max` columns. Continuation rows are indented past the first
-/// row's own indentation, so wrapped tree nodes still read as one node.
+/// row's own indentation, so wrapped tree nodes still read as one node. Those of
+/// a check (`✓ route    VS reviews`) go under its value.
 /// Doing it here (not in `Paragraph`) also gives the exact row count that
 /// scrolling needs.
 pub(super) fn wrap_line(line: Line<'static>, max: usize) -> Vec<Line<'static>> {
@@ -151,7 +152,9 @@ pub(super) fn wrap_line(line: Line<'static>, max: usize) -> Vec<Line<'static>> {
         .iter()
         .take_while(|(c, _)| matches!(c, ' ' | '│' | '├' | '└' | '─'))
         .count();
-    let indent = (lead + 2).min(max / 2);
+    let indent = value_column(&chars, lead)
+        .filter(|&column| column <= max / 2)
+        .unwrap_or((lead + 2).min(max / 2));
 
     let mut rows = Vec::new();
     let mut start = 0;
@@ -185,6 +188,17 @@ pub(super) fn wrap_line(line: Line<'static>, max: usize) -> Vec<Line<'static>> {
         start = next;
     }
     rows
+}
+
+/// Where the value of a check starts: after its mark, its label and the gap.
+fn value_column(chars: &[(char, Style)], lead: usize) -> Option<usize> {
+    let at = |i: usize| chars.get(i).map(|(c, _)| *c);
+    if !matches!(at(lead)?, '✓' | '✗' | '?' | '▲' | '○') || at(lead + 1)? != ' ' {
+        return None;
+    }
+    let gap = (lead + 2..chars.len()).find(|&i| at(i) == Some(' ') && at(i + 1) == Some(' '))?;
+    let value = (gap..chars.len()).find(|&i| at(i) != Some(' '))?;
+    Some(chars[..value].iter().map(|(c, _)| char_width(*c)).sum())
 }
 
 pub(super) fn error_line(err: &str) -> Line<'static> {

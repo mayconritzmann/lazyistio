@@ -1889,6 +1889,28 @@ fn left_heights_fill_the_column_and_follow_focus() {
 }
 
 #[test]
+fn a_wrapped_check_stays_under_its_value() {
+    let rows = |text: &'static str, max| -> Vec<String> {
+        let rows = wrap_line(Line::from(text), max);
+        rows.iter().map(Line::to_string).collect()
+    };
+    assert_eq!(
+        rows("  ? remote    the policies are not visible", 28),
+        [
+            "  ? remote    the policies",
+            "              are not",
+            "              visible"
+        ]
+    );
+    // Too narrow for a column, and a mark without a label.
+    assert_eq!(
+        rows("✗ endpoints    none healthy", 18),
+        ["✗ endpoints   ", "  none healthy"]
+    );
+    assert_eq!(rows("✗ no pods here", 10), ["✗ no pods", "  here"]);
+}
+
+#[test]
 fn wrapping_keeps_indentation_and_loses_no_text() {
     let line = Line::from("   └─ alpha beta gamma delta");
     let rows: Vec<String> = wrap_line(line, 18).iter().map(Line::to_string).collect();
