@@ -2,6 +2,8 @@ mod app;
 mod clipboard;
 mod commands;
 mod config;
+#[cfg(test)]
+mod e2e;
 mod k8s;
 mod mesh;
 mod palette;

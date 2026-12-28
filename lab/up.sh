@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Recreate the lazyistio lab: kind cluster + Istio (demo profile) + bookinfo.
+# NODE_IMAGE picks the version of Kubernetes, as in kindest/node:v1.34.3.
 # Teardown: kind delete cluster --name lazyistio-lab
 set -euo pipefail
 
@@ -14,7 +15,7 @@ done
 if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   echo "cluster '$CLUSTER' already exists — skipping kind create"
 else
-  kind create cluster --name "$CLUSTER"
+  kind create cluster --name "$CLUSTER" ${NODE_IMAGE:+--image "$NODE_IMAGE"}
 fi
 
 kubectl config use-context "$CTX" >/dev/null
@@ -29,7 +30,7 @@ echo "== deploying bookinfo =="
 kubectl --context "$CTX" apply -f "$LAB_DIR/bookinfo.yaml"
 
 echo "== waiting for bookinfo rollout =="
-kubectl --context "$CTX" rollout status deploy/productpage-v1 -n default --timeout=120s
+kubectl --context "$CTX" wait deploy --all -n default --for=condition=available --timeout=300s
 
 echo "== deploying bookinfo networking (Gateway/VS/DR/AP/PA) =="
 kubectl --context "$CTX" apply -f "$LAB_DIR/bookinfo-networking.yaml"

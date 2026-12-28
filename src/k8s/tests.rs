@@ -5,7 +5,7 @@ use super::cluster::fetch;
 use super::discover::discover;
 use super::gateways::fetch_gateways;
 use super::inbound::fetch_inbound;
-use super::istioctl::{analyze_args, fetch_analyze, fetch_proxy_status, proxy_status_args};
+use super::istioctl::{analyze_args, proxy_status_args};
 use super::istiod::fetch_control_plane;
 use super::namespaces::{
     INJECTION_ENABLED, Injection, LABEL_DATAPLANE_MODE, LABEL_INJECTION, injection_from_labels,
@@ -14,14 +14,13 @@ use super::namespaces::{
 use super::pods::{
     highlight_missing_sidecar, pod_facts, proxy_version_from_image, watch_pods, workload_from_pod,
 };
-use super::proxy::{fetch_config_dump, fetch_recent_logs, parse_response};
+use super::proxy::parse_response;
 use super::resources::{fetch_authorization_policies, fetch_istio_resources};
 use super::simulation::gather_simulation;
 use crate::config::{Custom, Detected, ISTIO_SYSTEM, MeshProfile, Setting};
 use k8s_openapi::api::core::v1::{Container, Pod, PodSpec};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::Client;
-use kube::api::{Api, ListParams};
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -657,227 +656,6 @@ fn context_name_prefers_current_context_and_falls_back_to_cluster_url() {
 }
 
 #[tokio::test]
-#[ignore = "requires live cluster: kind-lazyistio-lab"]
-async fn live_pod_watch_smoke() {
-    use tokio::sync::mpsc;
-
-    let kubeconfig = kube::config::Kubeconfig::read().expect("kubeconfig");
-    assert!(
-        kubeconfig
-            .contexts
-            .iter()
-            .any(|c| c.name == "kind-lazyistio-lab"),
-        "context `kind-lazyistio-lab` not found in kubeconfig"
-    );
-    let options = kube::config::KubeConfigOptions {
-        context: Some("kind-lazyistio-lab".to_string()),
-        ..Default::default()
-    };
-    let config = kube::Config::from_custom_kubeconfig(kubeconfig, &options)
-        .await
-        .expect("cluster config");
-    let client = kube::Client::try_from(config).expect("client");
-
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(watch_pods(client, "default".to_string(), move |result| {
-        let _ = tx.send(result);
-    }));
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let mut found = false;
-    while std::time::Instant::now() < deadline {
-        while let Ok(Ok(snapshot)) = rx.try_recv() {
-            if snapshot
-                .workloads
-                .iter()
-                .any(|w| w.namespace == "default" && w.has_sidecar)
-            {
-                found = true;
-            }
-        }
-        if found {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    task.abort();
-    assert!(
-        found,
-        "expected a sidecar'd bookinfo pod in `default` within 30s"
-    );
-}
-
-#[tokio::test]
-#[ignore = "requires live cluster: kind-lazyistio-lab"]
-async fn live_resources_smoke() {
-    let client = kube::Client::try_default().await.expect("client");
-    let (resources, _) = fetch_istio_resources(client, "default")
-        .await
-        .expect("fetch");
-    for r in &resources {
-        println!("{:20} {:25} => {}", r.kind, r.name, r.summary);
-    }
-    let kinds: Vec<&str> = resources.iter().map(|r| r.kind.as_str()).collect();
-    for expected in [
-        "VirtualService",
-        "DestinationRule",
-        "Gateway",
-        "AuthorizationPolicy",
-        "PeerAuthentication",
-    ] {
-        assert!(
-            kinds.contains(&expected),
-            "missing kind {expected}: {kinds:?}"
-        );
-    }
-    let reviews = resources
-        .iter()
-        .find(|r| r.kind == "VirtualService" && r.name == "reviews")
-        .expect("reviews VS");
-    assert!(
-        reviews.summary.contains("v1 80%"),
-        "unexpected reviews summary: {}",
-        reviews.summary
-    );
-}
-
-#[tokio::test]
-#[ignore = "requires live cluster: kind-lazyistio-lab"]
-async fn live_config_dump_smoke() {
-    let client = kube::Client::try_default().await.expect("client");
-    let pods: Api<Pod> = Api::namespaced(client.clone(), "default");
-    let list = pods.list(&ListParams::default()).await.expect("list pods");
-    let Some(pod) = list.items.into_iter().find(|p| {
-        p.metadata
-            .name
-            .as_deref()
-            .map(|n| n.starts_with("productpage"))
-            .unwrap_or(false)
-    }) else {
-        panic!("no productpage pod in default");
-    };
-    let name = pod.metadata.name.clone().unwrap();
-    let dump = fetch_config_dump(client, "default", &name, 15000)
-        .await
-        .expect("config_dump");
-    println!(
-        "config_dump top-level keys: {:?}",
-        dump.as_object().map(|o| o.keys().collect::<Vec<_>>())
-    );
-    let routes = crate::mesh::envoy::route_rows(&dump);
-    println!("routes: {}", routes.len());
-    for r in routes.iter().take(8) {
-        println!("  {:44} {}", r.vhost, r.route.match_);
-    }
-    assert!(!routes.is_empty(), "expected the routes of the application");
-    let clusters = crate::mesh::envoy::parse_clusters(&dump);
-    println!("clusters: {}", clusters.len());
-    for c in clusters.iter().take(5) {
-        println!("  cluster {} kind={} lb={}", c.name, c.kind, c.lb_policy);
-    }
-    let endpoints = crate::mesh::envoy::parse_endpoints(&dump);
-    println!("endpoints: {}", endpoints.len());
-    for e in endpoints.iter().take(6) {
-        println!("  ep {} {}:{} {}", e.cluster, e.address, e.port, e.health);
-    }
-    assert!(!clusters.is_empty(), "expected clusters in config_dump");
-    assert!(!endpoints.is_empty(), "expected endpoints in config_dump");
-}
-
-#[tokio::test]
-#[ignore = "requires live cluster: kind-lazyistio-lab"]
-async fn live_analyze_smoke() {
-    let messages = fetch_analyze(&analyze_args("default", None, ISTIO_SYSTEM))
-        .await
-        .expect("analyze");
-    for m in &messages {
-        println!(
-            "  [{:?}] {} {}: {}",
-            m.severity,
-            m.code,
-            m.resource.as_deref().unwrap_or("-"),
-            m.message
-        );
-    }
-    println!("analyze messages: {}", messages.len());
-}
-
-#[tokio::test]
-#[ignore = "requires live cluster: kind-lazyistio-lab"]
-async fn live_logs_smoke() {
-    let client = kube::Client::try_default().await.expect("client");
-    let pods: Api<Pod> = Api::namespaced(client.clone(), "default");
-    let list = pods.list(&ListParams::default()).await.expect("list pods");
-    let Some(pod) = list.items.into_iter().find(|p| {
-        p.metadata
-            .name
-            .as_deref()
-            .map(|n| n.starts_with("productpage"))
-            .unwrap_or(false)
-    }) else {
-        panic!("no productpage pod");
-    };
-    let name = pod.metadata.name.clone().unwrap();
-    let logs = fetch_recent_logs(client, "default", &name, 20)
-        .await
-        .expect("logs");
-    println!("log lines: {}", logs.lines().count());
-    for line in logs.lines().take(3) {
-        println!("  {line}");
-    }
-    assert!(!logs.is_empty(), "expected istio-proxy logs");
-}
-
-#[tokio::test]
-#[ignore = "requires live cluster: kind-lazyistio-lab"]
-async fn live_authz_smoke() {
-    use crate::mesh::authz::{Peer, Verdict, access};
-    let client = kube::Client::try_default().await.expect("client");
-    let (policies, missing) = fetch_authorization_policies(client, "default", ISTIO_SYSTEM)
-        .await
-        .expect("policies");
-    assert_eq!(missing, None);
-    assert!(
-        !policies.is_empty(),
-        "expected at least one AuthorizationPolicy"
-    );
-    let peer = |app: &str| Peer {
-        namespace: "default".to_string(),
-        service_account: format!("bookinfo-{app}"),
-        labels: BTreeMap::from([("app".to_string(), app.to_string())]),
-        in_mesh: true,
-    };
-    let verdict =
-        |from: &str, to: &str| access(&policies, &peer(from), &peer(to), ISTIO_SYSTEM).verdict;
-    assert_eq!(verdict("productpage", "ratings"), Verdict::Conditional);
-    assert_eq!(verdict("reviews", "ratings"), Verdict::Denied);
-    assert_eq!(verdict("productpage", "details"), Verdict::Allowed);
-}
-
-/// Live smoke test: every setting that can be detected, on any cluster.
-#[tokio::test]
-#[ignore = "requires a live cluster"]
-async fn live_discover_smoke() {
-    let client = kube::Client::try_default().await.expect("client");
-    let (detected, _) = discover(client, &Custom::default()).await.unwrap();
-    println!("{detected:#?}");
-    assert!(detected.values().all(|f| !f.failed));
-    assert!(detected[&Setting::IstiodDeployment].value.is_some());
-}
-
-#[tokio::test]
-#[ignore = "requires live cluster: kind-lazyistio-lab"]
-async fn live_proxy_status_smoke() {
-    let status = fetch_proxy_status(&proxy_status_args("default", None, ISTIO_SYSTEM))
-        .await
-        .expect("proxy-status");
-    for s in &status {
-        println!("  {} -> {:?}", s.pod, s.status);
-    }
-    assert!(!status.is_empty(), "expected proxy status for default ns");
-}
-
-#[tokio::test]
 async fn istiod_replicas_fail_one_by_one() {
     let client = fake_api(|path| {
         let query = path.strip_prefix("/api/v1/namespaces/istio-system/pods?")?;
@@ -924,21 +702,6 @@ fn http_answers() {
     assert_eq!(parse_response(ok).unwrap(), b"abc");
     let missing = parse_response(b"HTTP/1.1 404 Not Found\r\n\r\nnope").unwrap_err();
     assert_eq!(missing.to_string(), "answered HTTP/1.1 404 Not Found");
-}
-
-/// Reads the metrics of a real istiod.
-#[tokio::test]
-#[ignore = "requires a live cluster"]
-async fn live_control_plane_smoke() {
-    let client = Client::try_default().await.unwrap();
-    let reading = fetch_control_plane(client, ISTIO_SYSTEM, 15014)
-        .await
-        .unwrap();
-    for r in &reading.replicas {
-        let metrics = r.metrics.as_ref().unwrap();
-        println!("{}: {} proxies", r.name, metrics.sum("pilot_xds"));
-        assert!(metrics.has("pilot_info") && metrics.has("istiod_uptime_seconds"));
-    }
 }
 
 #[tokio::test]
