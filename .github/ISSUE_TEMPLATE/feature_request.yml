@@ -1,0 +1,22 @@
+name: Something is missing
+description: A question about the mesh that lazyistio does not answer yet
+labels: [enhancement]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you want to find out?
+      description: The situation you were in, more than the screen you imagine.
+      placeholder: A request was slow, and I could not tell which hop took the time.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you find it out today?
+      description: Commands, dashboards or guesses. Replace the names of your environment, issues are public.
+  - type: textarea
+    id: idea
+    attributes:
+      label: Ideas
+      description: How it could look or work, if you have something in mind.

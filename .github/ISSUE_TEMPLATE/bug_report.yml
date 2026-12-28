@@ -1,0 +1,73 @@
+name: Something is wrong
+description: The app fails, or what it says does not match the mesh
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report it.
+
+        **Issues are public.** Before pasting screens, logs or YAML, replace the names of
+        your clusters, namespaces, hosts and IP addresses.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what the screen said, and what you expected. `y` copies what is selected.
+    validations:
+      required: true
+  - type: textarea
+    id: truth
+    attributes:
+      label: What the mesh really does
+      description: For a wrong route, simulation or policy, what a real request or `istioctl` says.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Starting or connecting
+        - Routes
+        - Clusters or Endpoints
+        - Logs or diagnosis of a request
+        - Access
+        - mTLS
+        - xDS
+        - Simulation
+        - Gateways
+        - istiod, where or analyze
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: lazyistio
+      description: Output of `lazyistio --version`
+      placeholder: lazyistio 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: istio
+    attributes:
+      label: Istio
+      description: Version, and how many clusters are in the mesh
+      placeholder: 1.32.2, one cluster
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Data plane
+      options:
+        - Sidecar
+        - Ambient
+        - Both
+        - I do not know
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and terminal
+      placeholder: macOS 26, Ghostty
