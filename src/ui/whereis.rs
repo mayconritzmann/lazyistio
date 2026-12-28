@@ -46,7 +46,11 @@ pub(super) fn where_view(app: &App, max: usize) -> (Lines, Lines) {
         max,
     ));
 
-    let home = home_namespace(app);
+    // Asked from the lists, before any workload is open.
+    let home = match home_namespace(app) {
+        "" => app.selected_namespace().unwrap_or_default(),
+        home => home,
+    };
     let Some((host, places)) = found.registry.find(&state.host, home) else {
         let similar = found.registry.similar(&state.host);
         let mut text = vec![Line::from(bold(
@@ -59,7 +63,7 @@ pub(super) fn where_view(app: &App, max: usize) -> (Lines, Lines) {
         ))];
         if !state.host.contains('.') {
             text.push(hint(format!(
-                "a short name means the namespace of the open workload, {home} here"
+                "a short name means the namespace you are in, {home}"
             )));
         }
         for (label, hosts) in [("same name", similar.elsewhere), ("similar", similar.alike)] {
