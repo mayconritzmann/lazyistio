@@ -12,7 +12,8 @@
 <p align="center">
   <a href="https://github.com/sied95/lazyistio/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/sied95/lazyistio/ci.yml?branch=main&style=flat-square&labelColor=0f1318"></a>
   <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-79c0ff?style=flat-square&labelColor=0f1318">
-  <img alt="Istio 1.29" src="https://img.shields.io/badge/Istio-1.29-79c0ff?style=flat-square&labelColor=0f1318">
+  <a href="https://github.com/sied95/lazyistio/actions/workflows/e2e.yml"><img alt="Tested on Istio 1.29, 1.30, 1.31 and 1.32" src="https://img.shields.io/badge/tested_on_Istio-1.29_%7C_1.30_%7C_1.31_%7C_1.32-79c0ff?style=flat-square&labelColor=0f1318"></a>
+  <a href="https://github.com/sied95/lazyistio/actions/workflows/e2e.yml"><img alt="E2E" src="https://img.shields.io/github/actions/workflow/status/sied95/lazyistio/e2e.yml?branch=main&label=e2e&style=flat-square&labelColor=0f1318"></a>
   <img alt="Read-only" src="https://img.shields.io/badge/cluster-read--only-7ee787?style=flat-square&labelColor=0f1318">
 </p>
 
@@ -111,6 +112,19 @@ Also:
 
 `HTTPS_PROXY` and `NO_PROXY` are respected.
 
+### Versions of Istio
+
+| Istio | Tested | Supported by Istio |
+| --- | --- | --- |
+| 1.32 | ✓ | yes |
+| 1.31 | ✓ | yes |
+| 1.30 | ✓ | no, since December 2026 |
+| 1.29 | ✓ | no, since October 2026 |
+
+Tested means that the [end-to-end tests](src/e2e.rs) run the app against a real mesh of
+that version, in sidecar mode. Others may work, but nobody checks. The dates are from the
+[support status of Istio](https://istio.io/latest/docs/releases/supported-releases/).
+
 ## Install
 
 On macOS and Linux, Intel or ARM:
@@ -198,7 +212,7 @@ To change any of them, use `:config`: values are kept for each context in
 
 ## Limitations
 
-lazyistio is young, and developed against Istio 1.29.
+lazyistio is young. It is tested on [these versions of Istio](#versions-of-istio).
 
 - **Ambient mode has limited support.** Ambient namespaces and waypoints are recognized,
   but the pods have no Envoy of their own to read: Routes, Clusters, Endpoints, Logs and
@@ -215,8 +229,8 @@ lazyistio is young, and developed against Istio 1.29.
 
 ```sh
 cargo run
-cargo test                             # no cluster needed
-cargo test -- --ignored --nocapture    # against the lab cluster
+cargo test                                 # no cluster needed
+lab/up.sh && cargo test e2e -- --ignored   # the whole app, against the lab cluster
 cargo clippy --all-targets
 ```
 
