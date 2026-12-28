@@ -35,10 +35,11 @@ pub async fn discover(
         let name = one(Setting::IstiodDeployment)
             .or_else(|| found(&deployment))
             .unwrap_or_default();
-        let root = discover_root_namespace(client.clone(), &ns, &name).await;
-        Ok((namespace, deployment, root))
+        let (root, admin_port) = discover_mesh_config(client.clone(), &ns, &name).await;
+        Ok((namespace, deployment, root, admin_port))
     };
-    let (namespaces, (namespace, deployment, root)) = tokio::try_join!(namespaces, istiod)?;
+    let (namespaces, (namespace, deployment, root, admin_port)) =
+        tokio::try_join!(namespaces, istiod)?;
     let labels = match &namespaces {
         Ok(list) => find_injection_labels(list),
         Err(e) => Finding::failed(format!("unable to list namespaces: {}", problem(e))),
@@ -48,6 +49,7 @@ pub async fn discover(
         (Setting::IstiodDeployment, deployment),
         (Setting::InjectionLabels, labels),
         (Setting::RootNamespace, root),
+        (Setting::EnvoyAdminPort, admin_port),
     ]);
     Ok((detected, namespaces.ok()))
 }
@@ -100,27 +102,57 @@ pub(super) async fn discover_istiod(
     (finding(ns), finding(name))
 }
 
-/// `rootNamespace` of the mesh config: ConfigMap `istio`, or `istio-<rev>`
-/// next to `istiod-<rev>`.
-pub(super) async fn discover_root_namespace(client: Client, ns: &str, istiod: &str) -> Finding {
+/// `rootNamespace` and the admin port of the proxies, out of the mesh config:
+/// ConfigMap `istio`, or `istio-<rev>` next to `istiod-<rev>`.
+pub(super) async fn discover_mesh_config(
+    client: Client,
+    ns: &str,
+    istiod: &str,
+) -> (Finding, Finding) {
     let name = format!("istio{}", istiod.strip_prefix("istiod").unwrap_or_default());
     let api: Api<ConfigMap> = Api::namespaced(client, ns);
     let map = match api.get_opt(&name).await {
         Ok(Some(map)) => map,
-        Ok(None) => return Finding::nothing(format!("no ConfigMap {name} in {ns}")),
-        Err(e) => return Finding::failed(format!("unable to read ConfigMap {ns}/{name}: {e}")),
+        Ok(None) => {
+            let nothing = Finding::nothing(format!("no ConfigMap {name} in {ns}"));
+            return (nothing.clone(), nothing);
+        }
+        Err(e) => {
+            let failed = Finding::failed(format!(
+                "unable to read ConfigMap {ns}/{name}: {}",
+                problem(&e)
+            ));
+            return (failed.clone(), failed);
+        }
     };
     let mesh = map
         .data
         .and_then(|mut d| d.remove("mesh"))
         .unwrap_or_default();
-    let root = serde_saphyr::from_str::<serde_json::Value>(&mesh)
-        .ok()
-        .and_then(|mesh| Some(mesh["rootNamespace"].as_str()?.to_string()));
-    match root {
-        Some(root) if !root.is_empty() => Finding::found(vec![root]),
-        _ => Finding::nothing(format!("rootNamespace is not set in ConfigMap {ns}/{name}")),
-    }
+    let mesh: serde_json::Value = serde_saphyr::from_str(&mesh).unwrap_or_default();
+    let finding = |setting: Setting, field: &str, value: &serde_json::Value| {
+        let text = match value {
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Number(number) => number.to_string(),
+            _ => String::new(),
+        };
+        match setting.parse(&text) {
+            Ok(Some(value)) => Finding::found(value),
+            _ => Finding::nothing(format!("{field} is not set in ConfigMap {ns}/{name}")),
+        }
+    };
+    (
+        finding(
+            Setting::RootNamespace,
+            "rootNamespace",
+            &mesh["rootNamespace"],
+        ),
+        finding(
+            Setting::EnvoyAdminPort,
+            "defaultConfig.proxyAdminPort",
+            &mesh["defaultConfig"]["proxyAdminPort"],
+        ),
+    )
 }
 
 /// Which of the known injection labels the namespaces use.

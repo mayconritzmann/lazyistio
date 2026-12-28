@@ -75,11 +75,12 @@ impl App {
         let client = self.client.clone();
         let ns = self.profile.istiod_namespace.clone();
         let istiod = &self.profile.istiod_name;
+        let port = self.profile.istiod_metrics_port;
         let get = format!("kubectl exec -n {ns} deploy/{istiod} -- pilot-discovery request GET");
         let command = format!("{get} /debug/registryz; {get} /debug/endpointShardz");
         self.spawn_logged(
             (command, false),
-            async move { k8s::fetch_registry(client, &ns).await },
+            async move { k8s::fetch_registry(client, &ns, port).await },
             |_| None,
             AppEvent::Registry,
         );

@@ -14,7 +14,12 @@ use std::time::Duration;
 
 /// Find out how traffic reaches a workload: see [`inbound`]. VirtualServices
 /// are looked for in `places`.
-pub async fn fetch_inbound(client: Client, workload: WorkloadInfo, places: Vec<String>) -> Inbound {
+pub async fn fetch_inbound(
+    client: Client,
+    workload: WorkloadInfo,
+    places: Vec<String>,
+    admin_port: u16,
+) -> Inbound {
     let ns = workload.namespace.as_str();
     let mut out = Inbound::default();
     let services: Api<Service> = Api::namespaced(client.clone(), ns);
@@ -98,7 +103,7 @@ pub async fn fetch_inbound(client: Client, workload: WorkloadInfo, places: Vec<S
         if east_west.iter().any(|e| e.only && e.gateway == *id) {
             return Err("east-west gateway".to_string());
         }
-        read_gateway(&client, &id.0, manifest).await
+        read_gateway(&client, &id.0, manifest, admin_port).await
     });
     let gateways: BTreeMap<&inbound::Ref, _> = wanted
         .iter()
@@ -170,6 +175,7 @@ async fn read_gateway(
     client: &Client,
     ns: &str,
     gateway: serde_json::Value,
+    admin_port: u16,
 ) -> Result<(inbound::Ref, Vec<crate::mesh::envoy::RouteRow>), String> {
     let selector = gateway["spec"]["selector"]
         .as_object()
@@ -194,7 +200,7 @@ async fn read_gateway(
         .find(|(_, p)| p.ready)
         .map(|(ns, p)| (ns, p.name))
         .ok_or_else(|| format!("no ready pod with {labels}"))?;
-    let dump = fetch_route_dump(client.clone(), &pod.0, &pod.1);
+    let dump = fetch_route_dump(client.clone(), &pod.0, &pod.1, admin_port);
     let dump = match tokio::time::timeout(Duration::from_secs(30), dump).await {
         Ok(result) => {
             result.map_err(|e| format!("unable to read configuration of {}: {e:#}", pod.1))?

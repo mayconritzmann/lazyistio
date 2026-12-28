@@ -176,7 +176,7 @@ not enough:
 | --- | --- | --- |
 | `namespaces` | `list` | the namespaces and their injection |
 | `pods` | `get` `list` `watch` | workloads, kept up to date |
-| `pods/portforward` | `create` | Envoy (15000) and istiod (15014) |
+| `pods/portforward` | `create` | Envoy (15000) and istiod (15014), or [your ports](docs/guide.md#settings-config) |
 | `pods/log` | `get` | the access log of the sidecar |
 | `services` `deployments` `configmaps` | `get` `list` | Services, istiod and its mesh config |
 | Istio and Gateway API resources | `get` `list` | routes, policies, gateways |
@@ -191,7 +191,8 @@ nothing is polled, and each tab is read when it is opened. The heaviest reading,
 
 ## Settings
 
-The namespace of istiod, the injection labels and the root namespace are detected.
+The namespace of istiod, the injection labels, the root namespace and the admin port
+of Envoy are detected. The other ports, and how many log lines to load, have defaults.
 To change any of them, use `:config`: values are kept for each context in
 `~/.config/lazyistio/config.yaml`. See [Settings](docs/guide.md#settings-config).
 

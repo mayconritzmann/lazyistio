@@ -12,8 +12,6 @@ use kube::api::{Api, ListParams};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MONITORING_PORT: u16 = 15014;
-
 async fn istiod_pods(client: &Client, namespace: &str) -> Result<Vec<Pod>> {
     let api: Api<Pod> = Api::namespaced(client.clone(), namespace);
     let query = ListParams::default().labels("app=istiod");
@@ -23,14 +21,14 @@ async fn istiod_pods(client: &Client, namespace: &str) -> Result<Vec<Pod>> {
 
 /// Read every istiod of `namespace`, all revisions included. A replica that
 /// does not answer is reported as such, without hiding the others.
-pub async fn fetch_control_plane(client: Client, namespace: &str) -> Result<Reading> {
+pub async fn fetch_control_plane(client: Client, namespace: &str, port: u16) -> Result<Reading> {
     let pods = istiod_pods(&client, namespace).await?;
     if pods.is_empty() {
         bail!("no pod labeled app=istiod in {namespace} (istiodNamespace, in :config)");
     }
     let read = pods
         .into_iter()
-        .map(|pod| read_replica(client.clone(), namespace, pod));
+        .map(|pod| read_replica(client.clone(), namespace, port, pod));
     let mut replicas = futures::future::join_all(read).await;
     replicas.sort_by(|a, b| a.name.cmp(&b.name));
     let at = SystemTime::now()
@@ -39,7 +37,7 @@ pub async fn fetch_control_plane(client: Client, namespace: &str) -> Result<Read
     Ok(Reading { at, replicas })
 }
 
-async fn read_replica(client: Client, namespace: &str, pod: Pod) -> Replica {
+async fn read_replica(client: Client, namespace: &str, port: u16, pod: Pod) -> Replica {
     let name = pod.metadata.name.unwrap_or_default();
     let status = pod.status.unwrap_or_default();
     let ready = status
@@ -55,7 +53,7 @@ async fn read_replica(client: Client, namespace: &str, pod: Pod) -> Replica {
         .sum();
     let phase = status.phase.unwrap_or_default();
     let metrics = if phase == "Running" {
-        let get = http_get(client, namespace, &name, MONITORING_PORT, "/metrics");
+        let get = http_get(client, namespace, &name, port, "/metrics");
         match tokio::time::timeout(Duration::from_secs(10), get).await {
             Ok(Ok(body)) => {
                 let metrics = Metrics::parse(&String::from_utf8_lossy(&body));
@@ -88,7 +86,7 @@ async fn read_replica(client: Client, namespace: &str, pod: Pod) -> Replica {
 
 /// Every service of the mesh and where it runs, from the debug interface of one
 /// ready istiod: all of them know the same.
-pub async fn fetch_registry(client: Client, namespace: &str) -> Result<RegistryReading> {
+pub async fn fetch_registry(client: Client, namespace: &str, port: u16) -> Result<RegistryReading> {
     let pods = istiod_pods(&client, namespace).await?;
     let ready = pods.into_iter().filter_map(pod_facts).find(|p| p.ready);
     let istiod = ready
@@ -97,7 +95,7 @@ pub async fn fetch_registry(client: Client, namespace: &str) -> Result<RegistryR
     let get = |path: &'static str| {
         let (client, istiod) = (client.clone(), istiod.clone());
         async move {
-            let answer = http_get(client, namespace, &istiod, MONITORING_PORT, path);
+            let answer = http_get(client, namespace, &istiod, port, path);
             // Tens of megabytes in a big mesh.
             tokio::time::timeout(Duration::from_secs(120), answer)
                 .await

@@ -131,13 +131,14 @@ pub async fn fetch_gateway_routes(
     client: Client,
     pod: Ref,
     gateway: Gateway,
+    admin_port: u16,
 ) -> Result<Vec<RouteRow>> {
     let sni = gateway.servers.iter().any(|s| s.scenario == Scenario::Sni);
     let read = async {
-        let routes = fetch_route_dump(client.clone(), &pod.0, &pod.1).await?;
+        let routes = fetch_route_dump(client.clone(), &pod.0, &pod.1, admin_port).await?;
         let mut rows = envoy::route_rows(&routes);
         if sni {
-            let listeners = fetch_listener_dump(client, &pod.0, &pod.1).await?;
+            let listeners = fetch_listener_dump(client, &pod.0, &pod.1, admin_port).await?;
             rows.extend(tls_rows(&listeners));
         }
         anyhow::Ok(rows)

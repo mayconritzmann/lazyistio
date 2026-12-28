@@ -163,12 +163,13 @@ impl App {
         self.istiod.loading = true;
         let client = self.client.clone();
         let ns = self.profile.istiod_namespace.clone();
+        let port = self.profile.istiod_metrics_port;
         let command = format!(
-            "kubectl get pods -n {ns} -l app=istiod; kubectl get --raw /api/v1/namespaces/{ns}/pods/<istiod pod>:15014/proxy/metrics"
+            "kubectl get pods -n {ns} -l app=istiod; kubectl get --raw /api/v1/namespaces/{ns}/pods/<istiod pod>:{port}/proxy/metrics"
         );
         self.spawn_logged(
             (command, false),
-            async move { k8s::fetch_control_plane(client, &ns).await },
+            async move { k8s::fetch_control_plane(client, &ns, port).await },
             |reading| {
                 let failed: Vec<String> = reading
                     .replicas

@@ -130,7 +130,9 @@ impl App {
         let mut ports = gateways
             .filter(|s| s.scenario.is_for_mesh())
             .map(|s| s.port as u32);
-        if e.port != service_port && (e.port == 15443 || ports.any(|p| p == e.port)) {
+        if e.port != service_port
+            && (e.port == u32::from(self.profile.east_west_port) || ports.any(|p| p == e.port))
+        {
             return Some(Remote::Gateway);
         }
         let own = self.envoy.as_ref()?.node.cluster_id.as_ref()?;

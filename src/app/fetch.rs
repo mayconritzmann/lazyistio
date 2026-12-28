@@ -248,7 +248,8 @@ impl App {
             request.diagnosis = Some(diagnosis);
             return;
         }
-        let mut command = format!("istioctl proxy-config all {pod}.{namespace} -o json");
+        let admin_port = self.profile.envoy_admin_port;
+        let mut command = self.proxy_config_command("all", &namespace, &pod);
         if let Some((ns, _)) = diagnose::kubernetes_service(&entry.cluster) {
             command += &format!("; kubectl get svc,pods,vs,dr -n {ns}");
         }
@@ -258,7 +259,9 @@ impl App {
         let line = entry.clone();
         self.spawn_logged(
             (command, false),
-            async move { Ok(k8s::gather_evidence(client, namespace, pod, line, root).await) },
+            async move {
+                Ok(k8s::gather_evidence(client, namespace, pod, line, root, admin_port).await)
+            },
             |ev| {
                 let errors = ev.errors();
                 (!errors.is_empty()).then(|| errors.join("; "))
@@ -275,6 +278,15 @@ impl App {
         self.refresh_detail();
     }
 
+    /// The command that reads the same from a proxy.
+    pub(super) fn proxy_config_command(&self, what: &str, namespace: &str, pod: &str) -> String {
+        let port = match self.profile.envoy_admin_port {
+            15000 => String::new(),
+            port => format!(" --proxy-admin-port {port}"),
+        };
+        format!("istioctl proxy-config {what} {pod}.{namespace} -o json{port}")
+    }
+
     pub(super) fn spawn_config_dump_fetch(&mut self) {
         let Some(w) = &self.selected_workload else {
             return;
@@ -282,12 +294,13 @@ impl App {
         let client = self.client.clone();
         let namespace = w.namespace.clone();
         let pod = w.name.clone();
-        let command = format!("istioctl proxy-config all {pod}.{namespace} -o json");
+        let port = self.profile.envoy_admin_port;
+        let command = self.proxy_config_command("all", &namespace, &pod);
         let name = pod.clone();
         self.spawn_logged(
             (command, false),
             async move {
-                let dump = k8s::fetch_config_dump(client, &namespace, &pod).await?;
+                let dump = k8s::fetch_config_dump(client, &namespace, &pod, port).await?;
                 Ok(EnvoyView::new(&dump))
             },
             |_| None,
@@ -356,13 +369,14 @@ impl App {
         self.inbound_for = Some(key.clone());
         let client = self.client.clone();
         let places = self.profile.route_namespaces(&w.namespace);
+        let port = self.profile.envoy_admin_port;
         let command = format!(
             "istioctl experimental describe pod {}.{}",
             w.name, w.namespace
         );
         self.spawn_logged(
             (command, false),
-            async move { Ok(k8s::fetch_inbound(client, w, places).await) },
+            async move { Ok(k8s::fetch_inbound(client, w, places, port).await) },
             |found| (!found.problems.is_empty()).then(|| found.problems.join("; ")),
             move |result| AppEvent::Inbound { pod: key, result },
         );

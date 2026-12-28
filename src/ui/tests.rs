@@ -1481,14 +1481,17 @@ async fn settings_tell_where_each_value_comes_from(
         row(&screen, "injection labels").contains("default ▲"),
         "{screen}"
     );
-    assert!(row(&screen, "log lines").contains("200"), "{screen}");
+    // The last one is further down on a small screen.
+    if h > 24 {
+        assert!(row(&screen, "log lines").contains("200"), "{screen}");
+    }
     row(&screen, "Namespace of the control plane.");
     press(&mut app, "↓");
     row(&draw(&mut app, w, h), "also found:");
     press(&mut app, "↓");
     row(&draw(&mut app, w, h), "detection failed");
     let (_, text) = copied(&mut app);
-    assert_eq!(text.lines().count(), 7, "{text}");
+    assert_eq!(text.lines().count(), 1 + Setting::ALL.len(), "{text}");
     // Closing it gives back what was there.
     press(&mut app, "\x1b");
     row(&draw(&mut app, w, h), "▸ Outbound");
@@ -1533,6 +1536,31 @@ async fn settings_can_be_changed_and_reset() {
     // Keys of the view underneath do nothing.
     press(&mut app, "e3/");
     assert!(!app.show_inbound && app.detail_tab == 0 && app.prompt.is_none());
+}
+
+#[tokio::test]
+async fn ports_can_be_changed() {
+    let mut app = app_with_settings("ports");
+    app.cluster = ClusterState::Error("x".into());
+    app.config_cursor = Setting::ALL
+        .iter()
+        .position(|s| *s == Setting::EnvoyAdminPort);
+    press(&mut app, "\n\x08\x08\x08\x08\x0870000\n");
+    row(&draw(&mut app, 120, 36), "✗ enter a number from 1 to 65535");
+    press(&mut app, "\x08\x08\x08\x08\x0815099\n");
+    assert_eq!(app.profile.envoy_admin_port, 15099);
+    let result = Ok((app.detected.clone(), None));
+    app.apply(AppEvent::Discovered {
+        generation: 1,
+        result,
+    });
+    let commands = app.commands.entries();
+    assert!(
+        commands
+            .iter()
+            .any(|e| e.text.ends_with("--proxy-admin-port 15099")),
+        "{commands:?}"
+    );
 }
 
 #[tokio::test]

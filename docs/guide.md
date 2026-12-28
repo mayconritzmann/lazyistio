@@ -288,7 +288,10 @@ goes back to automatic, `r` reads the file and the cluster again.
 | `istiodNamespace`, `istiodDeployment` | deployments labeled `app=istiod`, in `istio-system` first |
 | `injectionLabels`    | labels in use on the namespaces                       |
 | `rootNamespace`      | mesh config (ConfigMap `istio` or `istio-<revision>`) |
+| `envoyAdminPort`     | mesh config, `defaultConfig.proxyAdminPort`; 15000 otherwise |
 | `gatewayNamespaces`  | – (more places to look for VirtualServices in Inbound) |
+| `istiodMetricsPort`  | – (15014; also used by `:where`)                      |
+| `eastWestPort`       | – (15443; endpoints on it count as another cluster)   |
 | `logLines`           | –                                                     |
 
 Custom values are stored per kube context in

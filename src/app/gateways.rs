@@ -150,10 +150,10 @@ impl App {
             open.gateway.clone(),
             open.gateway.id.clone(),
         );
-        let command = format!("istioctl proxy-config routes {}.{} -o json", pod.1, pod.0);
+        let command = self.proxy_config_command("routes", &pod.0, &pod.1);
         self.spawn_logged(
             (command, false),
-            k8s::fetch_gateway_routes(client, pod, gateway),
+            k8s::fetch_gateway_routes(client, pod, gateway, self.profile.envoy_admin_port),
             |_| None,
             move |result| AppEvent::GatewayRoutes { id, result },
         );

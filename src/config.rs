@@ -18,17 +18,23 @@ pub enum Setting {
     InjectionLabels,
     RootNamespace,
     GatewayNamespaces,
+    EnvoyAdminPort,
+    IstiodMetricsPort,
+    EastWestPort,
     LogLines,
 }
 
 impl Setting {
     /// In display order.
-    pub const ALL: [Setting; 6] = [
+    pub const ALL: [Setting; 9] = [
         Setting::IstiodNamespace,
         Setting::IstiodDeployment,
         Setting::InjectionLabels,
         Setting::RootNamespace,
         Setting::GatewayNamespaces,
+        Setting::EnvoyAdminPort,
+        Setting::IstiodMetricsPort,
+        Setting::EastWestPort,
         Setting::LogLines,
     ];
 
@@ -39,6 +45,9 @@ impl Setting {
             Setting::InjectionLabels => "injection labels",
             Setting::RootNamespace => "root namespace",
             Setting::GatewayNamespaces => "gateway namespaces",
+            Setting::EnvoyAdminPort => "envoy admin port",
+            Setting::IstiodMetricsPort => "istiod metrics port",
+            Setting::EastWestPort => "east-west port",
             Setting::LogLines => "log lines",
         }
     }
@@ -54,6 +63,11 @@ impl Setting {
             Setting::GatewayNamespaces => {
                 "Additional namespaces searched for the VirtualServices shown in Inbound."
             }
+            Setting::EnvoyAdminPort => "Port of the pods where the configuration of Envoy is read.",
+            Setting::IstiodMetricsPort => "Port of istiod for its metrics and its registry.",
+            Setting::EastWestPort => {
+                "Port of the gateways of other clusters: endpoints on it are remote."
+            }
             Setting::LogLines => "Number of istio-proxy log lines loaded per pod.",
         }
     }
@@ -65,7 +79,24 @@ impl Setting {
 
     /// Whether the cluster is asked for it.
     pub fn is_detected(self) -> bool {
-        !matches!(self, Setting::GatewayNamespaces | Setting::LogLines)
+        !matches!(
+            self,
+            Setting::GatewayNamespaces
+                | Setting::IstiodMetricsPort
+                | Setting::EastWestPort
+                | Setting::LogLines
+        )
+    }
+
+    /// The largest value of the settings that are numbers.
+    fn max_number(self) -> Option<u32> {
+        match self {
+            Setting::EnvoyAdminPort | Setting::IstiodMetricsPort | Setting::EastWestPort => {
+                Some(u16::MAX.into())
+            }
+            Setting::LogLines => Some(MAX_LOG_LINES),
+            _ => None,
+        }
     }
 
     fn default_value(self) -> Vec<String> {
@@ -74,6 +105,9 @@ impl Setting {
             Setting::IstiodDeployment => &["istiod"],
             Setting::InjectionLabels => &["istio.io/rev", "istio-injection"],
             Setting::GatewayNamespaces => &[],
+            Setting::EnvoyAdminPort => &["15000"],
+            Setting::IstiodMetricsPort => &["15014"],
+            Setting::EastWestPort => &["15443"],
             Setting::LogLines => &["200"],
         };
         values.iter().map(|v| v.to_string()).collect()
@@ -93,10 +127,10 @@ impl Setting {
         if values.len() > 1 && !self.is_list() {
             return Err(format!("{} takes a single value", self.name()));
         }
-        if self == Setting::LogLines {
+        if let Some(max) = self.max_number() {
             return match values[0].parse::<u32>() {
-                Ok(1..=MAX_LOG_LINES) => Ok(Some(values)),
-                _ => Err(format!("enter a number from 1 to {MAX_LOG_LINES}")),
+                Ok(n) if (1..=max).contains(&n) => Ok(Some(vec![n.to_string()])),
+                _ => Err(format!("enter a number from 1 to {max}")),
             };
         }
         let label = self == Setting::InjectionLabels;
@@ -130,32 +164,46 @@ pub struct Custom {
     #[serde(skip_serializing_if = "Option::is_none")]
     gateway_namespaces: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    envoy_admin_port: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    istiod_metrics_port: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    east_west_port: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     log_lines: Option<u32>,
 }
 
 impl Custom {
     pub fn get(&self, setting: Setting) -> Option<Vec<String>> {
         let one = |v: &Option<String>| v.clone().map(|v| vec![v]);
+        let number = |v: Option<u32>| v.map(|n| vec![n.to_string()]);
         match setting {
             Setting::IstiodNamespace => one(&self.istiod_namespace),
             Setting::IstiodDeployment => one(&self.istiod_deployment),
             Setting::InjectionLabels => self.injection_labels.clone(),
             Setting::RootNamespace => one(&self.root_namespace),
             Setting::GatewayNamespaces => self.gateway_namespaces.clone(),
-            Setting::LogLines => self.log_lines.map(|n| vec![n.to_string()]),
+            Setting::EnvoyAdminPort => number(self.envoy_admin_port),
+            Setting::IstiodMetricsPort => number(self.istiod_metrics_port),
+            Setting::EastWestPort => number(self.east_west_port),
+            Setting::LogLines => number(self.log_lines),
         }
     }
 
     /// `value` comes from [`Setting::parse`].
     pub fn set(&mut self, setting: Setting, value: Option<Vec<String>>) {
         let one = |v: Option<Vec<String>>| v.and_then(|v| v.into_iter().next());
+        let number = |v| one(v).and_then(|n| n.parse().ok());
         match setting {
             Setting::IstiodNamespace => self.istiod_namespace = one(value),
             Setting::IstiodDeployment => self.istiod_deployment = one(value),
             Setting::InjectionLabels => self.injection_labels = value,
             Setting::RootNamespace => self.root_namespace = one(value),
             Setting::GatewayNamespaces => self.gateway_namespaces = value,
-            Setting::LogLines => self.log_lines = one(value).and_then(|n| n.parse().ok()),
+            Setting::EnvoyAdminPort => self.envoy_admin_port = number(value),
+            Setting::IstiodMetricsPort => self.istiod_metrics_port = number(value),
+            Setting::EastWestPort => self.east_west_port = number(value),
+            Setting::LogLines => self.log_lines = number(value),
         }
     }
 
@@ -313,6 +361,9 @@ pub struct MeshProfile {
     pub injection_label_keys: Vec<String>,
     pub root_namespace: String,
     pub gateway_namespaces: Vec<String>,
+    pub envoy_admin_port: u16,
+    pub istiod_metrics_port: u16,
+    pub east_west_port: u16,
     pub log_lines: i64,
 }
 
@@ -320,12 +371,17 @@ impl MeshProfile {
     pub fn new(custom: &Custom, detected: &Detected) -> Self {
         let list = |setting| resolve(setting, custom, detected).0;
         let one = |setting| list(setting).into_iter().next().unwrap_or_default();
+        // Checked when typed, read from the file or detected.
+        let port = |setting| one(setting).parse().unwrap_or_default();
         Self {
             istiod_namespace: one(Setting::IstiodNamespace),
             istiod_name: one(Setting::IstiodDeployment),
             injection_label_keys: list(Setting::InjectionLabels),
             root_namespace: one(Setting::RootNamespace),
             gateway_namespaces: list(Setting::GatewayNamespaces),
+            envoy_admin_port: port(Setting::EnvoyAdminPort),
+            istiod_metrics_port: port(Setting::IstiodMetricsPort),
+            east_west_port: port(Setting::EastWestPort),
             log_lines: one(Setting::LogLines).parse().unwrap_or(200),
         }
     }
@@ -401,6 +457,10 @@ mod tests {
     #[case(Setting::LogLines, "500", Ok(Some(vec!["500"])))]
     #[case(Setting::LogLines, "0", Err(()))]
     #[case(Setting::LogLines, "many", Err(()))]
+    #[case(Setting::EnvoyAdminPort, " 15000 ", Ok(Some(vec!["15000"])))]
+    #[case(Setting::EnvoyAdminPort, "65536", Err(()))]
+    #[case(Setting::EastWestPort, "0", Err(()))]
+    #[case(Setting::IstiodMetricsPort, "15014, 15015", Err(()))]
     fn typed_values(
         #[case] setting: Setting,
         #[case] input: &str,
@@ -418,6 +478,7 @@ mod tests {
         for (setting, value) in [
             (Setting::IstiodNamespace, vec!["mesh"]),
             (Setting::GatewayNamespaces, vec!["edge", "edge-2"]),
+            (Setting::EnvoyAdminPort, vec!["15099"]),
             (Setting::LogLines, vec!["500"]),
         ] {
             lab.set(setting, Some(values(&value)));

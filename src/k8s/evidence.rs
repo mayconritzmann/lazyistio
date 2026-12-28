@@ -19,12 +19,13 @@ pub async fn gather_evidence(
     pod: String,
     entry: AccessLog,
     root_namespace: String,
+    admin_port: u16,
 ) -> Evidence {
     let mut ev = Evidence::default();
     if diagnose::is_inbound(&entry) {
         return ev;
     }
-    let dump = fetch_config_dump(client.clone(), &namespace, &pod);
+    let dump = fetch_config_dump(client.clone(), &namespace, &pod, admin_port);
     let dump = match tokio::time::timeout(Duration::from_secs(20), dump).await {
         Ok(result) => result.map_err(|e| format!("{e:#}")),
         Err(_) => Err("Envoy did not respond within 20s".to_string()),

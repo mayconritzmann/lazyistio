@@ -429,7 +429,13 @@ async fn inbound_joins_services_virtual_services_and_gateways() {
     let relay = pod("shop", "relay-1", "sa", vec![]);
     let mut relay = workload_from_pod(&relay);
     relay.labels.insert("app".to_string(), "relay".to_string());
-    let found = fetch_inbound(client, relay, vec!["shop".into(), "istio-system".into()]).await;
+    let found = fetch_inbound(
+        client,
+        relay,
+        vec!["shop".into(), "istio-system".into()],
+        15000,
+    )
+    .await;
     assert_eq!(found.services, ["relay"]);
     assert_eq!(found.entries.len(), 1);
     let entry = &found.entries[0];
@@ -477,7 +483,7 @@ async fn discovery_finds_an_unusual_install() {
             ])),
             "/api/v1/namespaces/mesh/configmaps/istio-1-28" => Some(serde_json::json!({
                 "apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "istio-1-28"},
-                "data": {"mesh": "enableTracing: true\nrootNamespace: mesh-root\n"}})),
+                "data": {"mesh": "enableTracing: true\nrootNamespace: mesh-root\ndefaultConfig:\n  proxyAdminPort: 15099\n"}})),
             _ => None,
         }
     });
@@ -495,6 +501,10 @@ async fn discovery_finds_an_unusual_install() {
     assert_eq!(
         value(&detected, Setting::RootNamespace),
         Some("mesh-root".into())
+    );
+    assert_eq!(
+        value(&detected, Setting::EnvoyAdminPort),
+        Some("15099".into())
     );
     let note = detected[&Setting::IstiodDeployment].note.clone().unwrap();
     assert_eq!(note, "also found: mesh/istiod-1-29, mesh/webhook");
@@ -733,7 +743,7 @@ async fn live_config_dump_smoke() {
         panic!("no productpage pod in default");
     };
     let name = pod.metadata.name.clone().unwrap();
-    let dump = fetch_config_dump(client, "default", &name)
+    let dump = fetch_config_dump(client, "default", &name, 15000)
         .await
         .expect("config_dump");
     println!(
@@ -864,7 +874,9 @@ async fn istiod_replicas_fail_one_by_one() {
             "items": [pod("istiod-b", "Running"), pod("istiod-a", "Pending")]}),
         )
     });
-    let reading = fetch_control_plane(client, "istio-system").await.unwrap();
+    let reading = fetch_control_plane(client, "istio-system", 15014)
+        .await
+        .unwrap();
     let errors: Vec<(&str, &str)> = reading
         .replicas
         .iter()
@@ -882,7 +894,7 @@ async fn istiod_replicas_fail_one_by_one() {
             serde_json::json!({"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": []}),
         )
     });
-    let error = fetch_control_plane(empty, "mesh")
+    let error = fetch_control_plane(empty, "mesh", 15014)
         .await
         .unwrap_err()
         .to_string();
@@ -905,7 +917,9 @@ fn http_answers() {
 #[ignore = "requires a live cluster"]
 async fn live_control_plane_smoke() {
     let client = Client::try_default().await.unwrap();
-    let reading = fetch_control_plane(client, ISTIO_SYSTEM).await.unwrap();
+    let reading = fetch_control_plane(client, ISTIO_SYSTEM, 15014)
+        .await
+        .unwrap();
     for r in &reading.replicas {
         let metrics = r.metrics.as_ref().unwrap();
         println!("{}: {} proxies", r.name, metrics.sum("pilot_xds"));

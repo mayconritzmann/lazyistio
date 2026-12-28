@@ -41,9 +41,10 @@ pub async fn fetch_config_dump(
     client: Client,
     namespace: &str,
     pod: &str,
+    port: u16,
 ) -> Result<serde_json::Value> {
     // Endpoints are left out of the dump unless asked for.
-    envoy_admin(client, namespace, pod, "/config_dump?include_eds").await
+    envoy_admin(client, namespace, pod, port, "/config_dump?include_eds").await
 }
 
 /// Only the routes of a pod's Envoy. A shared ingress gateway can have tens of
@@ -52,11 +53,13 @@ pub(super) async fn fetch_route_dump(
     client: Client,
     namespace: &str,
     pod: &str,
+    port: u16,
 ) -> Result<serde_json::Value> {
     envoy_admin(
         client,
         namespace,
         pod,
+        port,
         "/config_dump?resource=dynamic_route_configs",
     )
     .await
@@ -67,11 +70,13 @@ pub(super) async fn fetch_listener_dump(
     client: Client,
     namespace: &str,
     pod: &str,
+    port: u16,
 ) -> Result<serde_json::Value> {
     let dump = envoy_admin(
         client,
         namespace,
         pod,
+        port,
         "/config_dump?resource=dynamic_listeners",
     )
     .await?;
@@ -82,9 +87,10 @@ pub(super) async fn envoy_admin(
     client: Client,
     namespace: &str,
     pod: &str,
+    port: u16,
     path: &str,
 ) -> Result<serde_json::Value> {
-    let body = http_get(client, namespace, pod, 15000, path).await?;
+    let body = http_get(client, namespace, pod, port, path).await?;
     serde_json::from_slice(&body).context("parse config_dump json")
 }
 
@@ -115,6 +121,7 @@ pub(super) async fn http_get(
         .read_to_end(&mut buf)
         .await
         .context("read response")?;
+    anyhow::ensure!(!buf.is_empty(), "nothing answered on port {port} of {pod}");
 
     parse_response(&buf)
 }
