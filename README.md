@@ -244,6 +244,9 @@ cargo clippy --all-targets
 
 `nix develop` opens a shell with Rust and what the lab needs, except Docker.
 
+With [pre-commit](https://pre-commit.com) installed, `pre-commit install` looks for secrets and
+checks the formatting on each commit, and runs clippy on each push.
+
 | Path | What is there |
 | --- | --- |
 | `src/mesh/` | what Envoy and Istio data means: routes, policies, mTLS, simulation. No I/O, no screen |
