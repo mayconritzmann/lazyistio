@@ -14,7 +14,7 @@ use super::namespaces::{
 use super::pods::{
     highlight_missing_sidecar, pod_facts, proxy_version_from_image, watch_pods, workload_from_pod,
 };
-use super::proxy::parse_response;
+use super::proxy::http_get_over;
 use super::resources::{fetch_authorization_policies, fetch_istio_resources};
 use super::simulation::gather_simulation;
 use crate::config::{Custom, Detected, ISTIO_SYSTEM, MeshProfile, Setting};
@@ -718,12 +718,49 @@ async fn istiod_replicas_fail_one_by_one() {
     );
 }
 
-#[test]
-fn http_answers() {
-    let ok = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
-    assert_eq!(parse_response(ok).unwrap(), b"abc");
-    let missing = parse_response(b"HTTP/1.1 404 Not Found\r\n\r\nnope").unwrap_err();
-    assert_eq!(missing.to_string(), "answered HTTP/1.1 404 Not Found");
+/// The server keeps the connection open, as a port-forward does for a while.
+#[rstest]
+#[case::chunked(
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+    Ok("abc")
+)]
+#[case::with_a_length("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc", Ok("abc"))]
+#[case::an_error(
+    "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope",
+    Err("answered 404 Not Found")
+)]
+#[tokio::test]
+async fn answers_end_before_the_connection(
+    #[case] answer: &str,
+    #[case] expected: Result<&str, &str>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (ours, mut theirs) = tokio::io::duplex(1024);
+    let serve = async {
+        let mut request = [0; 1024];
+        let n = theirs.read(&mut request).await.unwrap();
+        assert!(request[..n].starts_with(b"GET /stats HTTP/1.1"));
+        theirs.write_all(answer.as_bytes()).await.unwrap();
+        std::future::pending().await
+    };
+    let got = tokio::select! {
+        got = http_get_over(ours, "/stats") => got,
+        () = serve => unreachable!(),
+        () = tokio::time::sleep(Duration::from_secs(5)) => {
+            panic!("waited for the connection to close")
+        }
+    };
+    let got = got.map(|body| String::from_utf8(body).unwrap());
+    let got = got.map_err(|e| e.to_string());
+    assert_eq!(got.as_deref().map_err(String::as_str), expected);
+}
+
+#[tokio::test]
+async fn a_connection_that_closes_is_not_an_empty_answer() {
+    let (ours, theirs) = tokio::io::duplex(1024);
+    drop(theirs);
+    let error = http_get_over(ours, "/stats").await.unwrap_err();
+    assert_eq!(error.to_string(), "no answer");
 }
 
 #[tokio::test]
