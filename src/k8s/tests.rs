@@ -324,6 +324,28 @@ fn list_with(name: &str) -> serde_json::Value {
     ]})
 }
 
+/// The pods of a big namespace are tens of megabytes otherwise.
+#[tokio::test]
+async fn answers_are_asked_for_compressed() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let request = std::thread::spawn(move || {
+        let mut request = Vec::new();
+        let (mut stream, _) = listener.accept().unwrap();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            request.extend(byte);
+        }
+        String::from_utf8(request).unwrap().to_lowercase()
+    });
+    let client = Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
+    let _ = client.apiserver_version().await;
+    let request = request.join().unwrap();
+    assert!(request.contains("accept-encoding: gzip"), "{request}");
+}
+
 #[tokio::test]
 async fn resources_are_read_from_the_version_the_cluster_serves() {
     // Like a real mesh: `v1` for everything but EnvoyFilter, and one kind
