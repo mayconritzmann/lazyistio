@@ -1,7 +1,7 @@
 //! Gathers what [`crate::mesh::inbound`] needs: who sends traffic to a pod.
 
 use super::ambient::gather_ambient;
-use super::pods::{WorkloadInfo, pod_facts, pods_anywhere, proxy_container_image};
+use super::pods::{GATEWAY_NAME, WorkloadInfo, pod_facts, pods_anywhere, proxy_container_image};
 use super::proxy::{fetch_config_dump, fetch_route_dump, fetch_waypoint_routes};
 use super::resources::{GATEWAY_API, get_in_group, get_networking, list_kind, to_map};
 use crate::mesh::ambient;
@@ -284,17 +284,25 @@ async fn read_gateway(
     read_first(client, pods, &labels, admin_port, false).await
 }
 
-/// The same of a Gateway of the Gateway API, or of a waypoint. Istio labels the
-/// pods it deploys for them.
-async fn read_pods(
+/// Pods of a Gateway of the Gateway API, or of a waypoint, and their label.
+async fn deployed_for(
     client: &Client,
     (ns, name): &inbound::Ref,
+) -> Result<(Vec<Pod>, String), String> {
+    let labels = format!("{GATEWAY_NAME}={name}");
+    let mut pods = pods_anywhere(client, &labels, ns).await?;
+    pods.retain(|p| p.metadata.namespace.as_ref() == Some(ns));
+    Ok((pods, labels))
+}
+
+/// The same of one of those.
+async fn read_pods(
+    client: &Client,
+    id: &inbound::Ref,
     admin_port: u16,
     waypoint: bool,
 ) -> Result<(inbound::Ref, Vec<crate::mesh::envoy::RouteRow>), String> {
-    let labels = format!("gateway.networking.k8s.io/gateway-name={name}");
-    let mut pods = pods_anywhere(client, &labels, ns).await?;
-    pods.retain(|p| p.metadata.namespace.as_ref() == Some(ns));
+    let (pods, labels) = deployed_for(client, id).await?;
     read_first(client, pods, &labels, admin_port, waypoint).await
 }
 
@@ -328,13 +336,11 @@ async fn read_first(
 /// All that the Envoy of a waypoint has, and which of its pods that is.
 pub async fn fetch_waypoint(
     client: Client,
-    (ns, name): inbound::Ref,
+    id: inbound::Ref,
     admin_port: u16,
 ) -> Result<(inbound::Ref, EnvoyView)> {
-    let labels = format!("gateway.networking.k8s.io/gateway-name={name}");
-    let pods = pods_anywhere(&client, &labels, &ns).await;
-    let mut pods = pods.map_err(|e| anyhow!(e))?;
-    pods.retain(|p| p.metadata.namespace.as_ref() == Some(&ns));
+    let found = deployed_for(&client, &id).await;
+    let (pods, labels) = found.map_err(|e| anyhow!(e))?;
     let pod = first_ready(pods, &labels).map_err(|e| anyhow!(e))?;
     let dump = fetch_config_dump(client, &pod.0, &pod.1, admin_port);
     let dump = tokio::time::timeout(Duration::from_secs(30), dump)

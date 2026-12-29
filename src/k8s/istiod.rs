@@ -1,6 +1,6 @@
 //! What istiod says about itself, the services and the proxies.
 
-use super::pods::{pod_facts, pods_anywhere, proxy_version_from_image};
+use super::pods::{pod_facts, pods_anywhere, proxy_container_image, proxy_version_from_image};
 use super::proxy::http_get;
 use crate::app::RegistryReading;
 use crate::mesh::istiod::{Metrics, Reading, Replica};
@@ -9,7 +9,7 @@ use crate::mesh::registry::Registry;
 use crate::mesh::xds::{ProxyStatus, parse_syncz};
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
-use k8s_openapi::api::core::v1::{Node, Pod};
+use k8s_openapi::api::core::v1::{Node, Pod, PodStatus};
 use kube::Client;
 use kube::api::{Api, ListParams};
 use std::collections::BTreeMap;
@@ -111,16 +111,23 @@ async fn fetch_nodes(client: &Client, near: &str) -> Option<Nodes> {
 
 /// Pods whose traffic a ztunnel carries, and the ones it is waiting for.
 async fn carried(client: Client, ns: String, name: String) -> Result<(u32, u32), String> {
-    let get = http_get(client, &ns, &name, ZTUNNEL_METRICS, "/metrics");
+    let m = read_metrics(client, &ns, &name, ZTUNNEL_METRICS).await?;
+    let count = |state: &str| m.sum(&format!("workload_manager_{state}_proxy_count"));
+    Ok((count("active") as u32, count("pending") as u32))
+}
+
+async fn read_metrics(client: Client, ns: &str, pod: &str, port: u16) -> Result<Metrics, String> {
+    let get = http_get(client, ns, pod, port, "/metrics");
     match tokio::time::timeout(Duration::from_secs(10), get).await {
-        Ok(Ok(body)) => {
-            let m = Metrics::parse(&String::from_utf8_lossy(&body));
-            let count = |state: &str| m.sum(&format!("workload_manager_{state}_proxy_count"));
-            Ok((count("active") as u32, count("pending") as u32))
-        }
+        Ok(Ok(body)) => Ok(Metrics::parse(&String::from_utf8_lossy(&body))),
         Ok(Err(e)) => Err(format!("{e:#}")),
         Err(_) => Err("no answer in 10s".to_string()),
     }
+}
+
+fn restarts_of(status: &PodStatus) -> i32 {
+    let containers = status.container_statuses.iter().flatten();
+    containers.map(|c| c.restart_count).sum()
 }
 
 fn node_of(pod: &Pod) -> String {
@@ -129,19 +136,11 @@ fn node_of(pod: &Pod) -> String {
 }
 
 fn agent_of(pod: &Pod) -> Agent {
-    let containers = pod
-        .status
-        .iter()
-        .flat_map(|s| &s.container_statuses)
-        .flatten();
-    let image = pod
-        .spec
-        .as_ref()
-        .and_then(|s| s.containers.first()?.image.clone());
+    let image = pod.spec.as_ref().and_then(proxy_container_image);
     Agent {
         pod: pod.metadata.name.clone().unwrap_or_default(),
-        restarts: containers.map(|c| c.restart_count).sum(),
-        version: proxy_version_from_image(image.as_deref()),
+        restarts: pod.status.as_ref().map_or(0, restarts_of),
+        version: proxy_version_from_image(image),
         ready: pod_facts(pod.clone()).is_some_and(|f| f.ready),
     }
 }
@@ -154,26 +153,12 @@ async fn read_replica(client: Client, namespace: &str, port: u16, pod: Pod) -> R
         .iter()
         .flatten()
         .any(|c| c.type_ == "Ready" && c.status == "True");
-    let restarts = status
-        .container_statuses
-        .iter()
-        .flatten()
-        .map(|c| c.restart_count)
-        .sum();
+    let restarts = restarts_of(&status);
     let phase = status.phase.unwrap_or_default();
     let metrics = if phase == "Running" {
-        let get = http_get(client, namespace, &name, port, "/metrics");
-        match tokio::time::timeout(Duration::from_secs(10), get).await {
-            Ok(Ok(body)) => {
-                let metrics = Metrics::parse(&String::from_utf8_lossy(&body));
-                if metrics.is_empty() {
-                    Err("no istiod metrics in the answer".to_string())
-                } else {
-                    Ok(metrics)
-                }
-            }
-            Ok(Err(e)) => Err(format!("{e:#}")),
-            Err(_) => Err("no answer in 10s".to_string()),
+        match read_metrics(client, namespace, &name, port).await {
+            Ok(m) if m.is_empty() => Err("no istiod metrics in the answer".to_string()),
+            read => read,
         }
     } else {
         Err(format!(

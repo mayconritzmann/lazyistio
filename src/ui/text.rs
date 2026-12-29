@@ -209,12 +209,12 @@ pub(super) fn hint(text: impl Into<String>) -> Line<'static> {
     Line::from(fg(text, theme::GRAY))
 }
 
-/// `name`, or `ns/name` when the resource lives in another namespace.
 /// `VS/reviews`, or `HR/shop/web` from another namespace.
 pub(super) fn source_label(s: &Source, home: &str) -> String {
     format!("{}/{}", s.tag(), short_resource(&s.id, home))
 }
 
+/// `name`, or `ns/name` when the resource lives in another namespace.
 pub(super) fn short_resource((ns, name): &(String, String), home: &str) -> String {
     if ns == home {
         name.clone()

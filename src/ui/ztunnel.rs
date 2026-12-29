@@ -6,6 +6,7 @@ use super::text::{Lines, bold, cell, error_line, fg, heading, hint, truncate, wi
 use super::theme;
 use crate::app::{App, MTLS_TAB, State, XDS_TAB};
 use crate::k8s::WorkloadInfo;
+use crate::mesh::envoy::short_service;
 use crate::mesh::ztunnel::{Connection, Service, View, explain_error};
 use ratatui::text::{Line, Span};
 
@@ -32,14 +33,6 @@ pub(super) fn ztunnel_body(app: &App, w: &WorkloadInfo, max: usize, now: i64) ->
     text
 }
 
-fn short(s: &Service, home: &str) -> String {
-    if s.namespace == home {
-        s.name.clone()
-    } else {
-        format!("{}.{}", s.name, s.namespace)
-    }
-}
-
 /// ztunnel has no routes: what matters is who has them.
 fn routes(view: &View, home: &str, max: usize) -> Lines {
     let mut text = wrap_line(
@@ -63,14 +56,14 @@ fn routes(view: &View, home: &str, max: usize) -> Lines {
     }
     let first = with
         .iter()
-        .map(|s| width(&short(s, home)))
+        .map(|s| width(&short_service(&s.hostname, home)))
         .max()
         .unwrap_or(0);
     let first = first.clamp(7, 40);
     text.push(heading(format!("{}  ROUTED BY", cell("SERVICE", first))));
     for s in with {
         text.push(Line::from(vec![
-            Span::raw(cell(&short(s, home), first)),
+            Span::raw(cell(&short_service(&s.hostname, home), first)),
             fg(
                 format!("  waypoint {}", s.waypoint.as_deref().unwrap_or("")),
                 theme::PURPLE,
@@ -107,7 +100,7 @@ fn services(view: &View, home: &str, max: usize) -> Lines {
             _ => theme::GREEN,
         };
         text.push(Line::from(vec![
-            Span::raw(cell(&short(s, home), name)),
+            Span::raw(cell(&short_service(&s.hostname, home), name)),
             fg(format!(" {}", cell(&numbers.join(","), ports)), theme::GRAY),
             fg(
                 format!(" {}", cell(&format!("{healthy}/{all}"), pods)),
@@ -157,7 +150,7 @@ fn endpoints(view: &View, home: &str, max: usize) -> Lines {
                 fg(format!(" {}", cell(mark, health)), color),
                 Span::raw(format!(" {}", cell(&e.name, name))),
                 fg(
-                    format!(" {}", truncate(&short(s, home), service)),
+                    format!(" {}", truncate(&short_service(&s.hostname, home), service)),
                     theme::GRAY,
                 ),
             ]));
@@ -197,7 +190,7 @@ fn mtls(app: &App, w: &WorkloadInfo, view: &View, now: i64) -> Lines {
     for s in plain {
         let n = s.endpoints.iter().filter(|e| !e.hbone).count();
         text.push(Line::from(vec![
-            Span::raw(format!("  {}  ", short(s, home))),
+            Span::raw(format!("  {}  ", short_service(&s.hostname, home))),
             fg(
                 format!(
                     "plaintext to {n} of {} pods, outside the mesh",

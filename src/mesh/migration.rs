@@ -6,6 +6,7 @@
 use super::ambient::reads_http;
 use super::analyze::{AnalyzeMessage, Severity};
 use super::authz::AuthzPolicy;
+use super::inbound::gateways_of;
 use serde_json::Value;
 
 const WAYPOINT: &str = "WAYPOINT";
@@ -102,37 +103,35 @@ pub fn check<'a>(
 fn finding(kind: &str, manifest: &Value) -> Option<(Severity, &'static str, &'static str)> {
     use Severity::{Error, Info, Warning};
     let spec = &manifest["spec"];
-    let attached = spec["targetRefs"].as_array().is_some_and(|t| !t.is_empty())
-        || spec["targetRef"].is_object();
+    // Attaching is written the same way in every kind.
+    let policy = AuthzPolicy::from_manifest(manifest);
+    let attached = policy.is_attached();
     let filled = |v: &Value| v.as_array().is_some_and(|a| !a.is_empty());
     Some(match kind {
         "AuthorizationPolicy" if attached => return None,
-        "AuthorizationPolicy" => {
-            let policy = AuthzPolicy::from_manifest(manifest);
-            match policy.action() {
-                "ALLOW" if reads_http(&policy) => (
-                    Error,
-                    ATTACH,
-                    "it is about HTTP, which ztunnel does not read: its rules are dropped, and what they allow is refused",
-                ),
-                "DENY" if reads_http(&policy) => (
-                    Error,
-                    ATTACH,
-                    "it is about HTTP, which ztunnel does not read: what it denies may get in",
-                ),
-                "ALLOW" if filled(&spec["rules"]) => (
-                    Info,
-                    WAYPOINT,
-                    "ztunnel enforces it. With a waypoint, the caller it sees is the waypoint, which has to be allowed too",
-                ),
-                "ALLOW" | "DENY" => return None,
-                _ => (
-                    Error,
-                    ATTACH,
-                    "ztunnel does not support its action: only a waypoint does",
-                ),
-            }
-        }
+        "AuthorizationPolicy" => match policy.action() {
+            "ALLOW" if reads_http(&policy) => (
+                Error,
+                ATTACH,
+                "it is about HTTP, which ztunnel does not read: its rules are dropped, and what they allow is refused",
+            ),
+            "DENY" if reads_http(&policy) => (
+                Error,
+                ATTACH,
+                "it is about HTTP, which ztunnel does not read: what it denies may get in",
+            ),
+            "ALLOW" if filled(&spec["rules"]) => (
+                Info,
+                WAYPOINT,
+                "ztunnel enforces it. With a waypoint, the caller it sees is the waypoint, which has to be allowed too",
+            ),
+            "ALLOW" | "DENY" => return None,
+            _ => (
+                Error,
+                ATTACH,
+                "ztunnel does not support its action: only a waypoint does",
+            ),
+        },
         "RequestAuthentication" if !attached => (
             Error,
             ATTACH,
@@ -173,9 +172,7 @@ fn finding(kind: &str, manifest: &Value) -> Option<(Severity, &'static str, &'st
             )
         }
         "VirtualService" => {
-            let gateways = spec["gateways"].as_array().into_iter().flatten();
-            let gateways: Vec<&str> = gateways.filter_map(Value::as_str).collect();
-            if !gateways.is_empty() && !gateways.contains(&"mesh") {
+            if !gateways_of(manifest).0 {
                 return None;
             }
             (
@@ -221,7 +218,8 @@ mod tests {
     #[case("PeerAuthentication", json!({"portLevelMtls": {"80": {"mode": "DISABLE"}}}), Some(IGNORED))]
     #[case("VirtualService", json!({"gateways": ["edge"]}), None)]
     #[case("VirtualService", json!({"gateways": ["edge", "mesh"]}), Some(WAYPOINT))]
-    #[case("VirtualService", json!({}), Some(WAYPOINT))]
+    #[case("VirtualService", json!({"hosts": ["reviews"]}), Some(WAYPOINT))]
+    #[case("VirtualService", json!({"http": []}), None)]
     #[case("ServiceEntry", json!({}), None)]
     fn what_each_resource_needs(
         #[case] kind: &str,

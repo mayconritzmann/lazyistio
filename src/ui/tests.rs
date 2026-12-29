@@ -4156,9 +4156,11 @@ fn ambient_app_with_ztunnel() -> App {
             "scope": "WorkloadSelector", "rules": []}],
         "services": [
             {"name": "reviews", "namespace": "default", "ports": {"9080": 9080},
+             "hostname": "reviews.default.svc.cluster.local",
              "waypoint": {"destination": "default/waypoint.default.svc.cluster.local"},
              "endpoints": {"a": {"status": "Healthy", "workloadUid": "a"}}},
             {"name": "legacy", "namespace": "old", "ports": {"80": 8080},
+             "hostname": "legacy.old.svc.cluster.local",
              "endpoints": {"b": {"status": "Unhealthy", "workloadUid": "b"}}}],
     });
     let id = (w.namespace.as_str(), w.name.as_str());

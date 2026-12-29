@@ -18,6 +18,8 @@ pub(super) const ISTIO_PROXY_CONTAINER: &str = "istio-proxy";
 const REDIRECTION: &str = "ambient.istio.io/redirection";
 /// Tells apart what Istio deploys for a Gateway.
 const MANAGED: &str = "gateway.istio.io/managed";
+/// Istio labels the pods it deploys for a Gateway with its name.
+pub(super) const GATEWAY_NAME: &str = "gateway.networking.k8s.io/gateway-name";
 const MANAGED_WAYPOINT: &str = "istio.io-mesh-controller";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,7 +119,7 @@ impl WorkloadInfo {
 
     /// Name of the Gateway this pod was deployed for.
     pub fn gateway_name(&self) -> Option<&str> {
-        let name = self.labels.get("gateway.networking.k8s.io/gateway-name");
+        let name = self.labels.get(GATEWAY_NAME);
         name.map(String::as_str)
     }
 

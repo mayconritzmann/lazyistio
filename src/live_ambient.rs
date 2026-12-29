@@ -79,7 +79,7 @@ async fn tabs_come_from_ztunnel() {
     app.press("6");
     app.see(&[
         "spiffe://cluster.local/ns/default/sa/bookinfo-details",
-        "● 2",
+        "h left",
     ])
     .await;
     app.press("7");
