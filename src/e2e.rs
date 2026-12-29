@@ -204,6 +204,29 @@ async fn the_mesh_is_recognized() {
 
 #[tokio::test]
 #[ignore = "requires the lab"]
+async fn the_sync_state_comes_from_istiod_or_istioctl() {
+    let mut app = Lazyistio::start().await;
+    app.app.istioctl = false;
+    app.app.proxy_status.clear();
+    app.press("r");
+    app.see(&["≈ istioctl proxy-status -n default"]).await;
+    let screen = app.see(&["● SYNCED"]).await;
+    assert_eq!(screen.matches("● SYNCED").count(), 6, "{screen}");
+
+    // Nothing answers there.
+    app.app.profile.istiod_metrics_port = 1;
+    app.press("r");
+    app.see(&["sync state unavailable"]).await;
+
+    app.app.istioctl = true;
+    app.press("r");
+    app.see(&["$ istioctl proxy-status -n default"]).await;
+    let screen = app.see(&["● SYNCED"]).await;
+    assert_eq!(screen.matches("● SYNCED").count(), 6, "{screen}");
+}
+
+#[tokio::test]
+#[ignore = "requires the lab"]
 async fn routes_and_health_come_from_envoy() {
     let mut app = Lazyistio::on("productpage").await;
     app.press("/reviews:9080\n");

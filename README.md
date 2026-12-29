@@ -107,7 +107,7 @@ Also:
 | Permission to list namespaces | everything starts there | only the error is shown |
 | [Other permissions](#access-to-the-cluster) | each screen | the rest works, and it says what is missing |
 | The command your context signs in with, such as `aws` or `gke-gcloud-auth-plugin` | signing in | it does not start, and names the command |
-| [`istioctl`](https://istio.io/latest/docs/setup/getting-started/#download) on the `PATH` (optional) | sync state in Workloads, `:analyze` | those two are unavailable |
+| [`istioctl`](https://istio.io/latest/docs/setup/getting-started/#download) on the `PATH` (optional) | `:analyze`, and the sync state of the proxies when istiod runs outside the cluster | those two are unavailable |
 | Linux: `wl-clipboard`, `xclip` or `xsel` (optional) | copying with `y` | the terminal is asked to copy (OSC 52), which not all support |
 
 `HTTPS_PROXY` and `NO_PROXY` are respected.

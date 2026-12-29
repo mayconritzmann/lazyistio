@@ -106,6 +106,7 @@ impl App {
     pub fn refresh_detail(&mut self) {
         self.resources_ns = None;
         self.proxy_status_ns = None;
+        self.sync_from_istioctl = false;
         // What it said may no longer hold. It is slow: only if it was asked for.
         self.analysis.due = self.analyze_ns.take().is_some();
         self.logs_for = None;
@@ -433,7 +434,7 @@ impl App {
         );
     }
 
-    pub(super) fn spawn_proxy_status_fetch(&mut self) {
+    pub(super) fn spawn_sync_fetch(&mut self) {
         let Some(ns) = self.settled_namespace() else {
             return;
         };
@@ -441,10 +442,26 @@ impl App {
             return;
         }
         self.proxy_status_ns = Some(ns.clone());
-        if !self.istioctl {
-            self.proxy_status_err = Some(k8s::NO_ISTIOCTL.to_string());
+        if self.sync_from_istioctl {
+            self.spawn_istioctl_sync_fetch(ns);
             return;
         }
+        let client = self.client.clone();
+        let istiod = self.profile.istiod_namespace.clone();
+        let port = self.profile.istiod_metrics_port;
+        let asked = ns.clone();
+        let task = self.spawn_logged(
+            (format!("istioctl proxy-status -n {ns} -v 1"), false),
+            async move { k8s::fetch_sync(client, &istiod, port, &asked).await },
+            |(_, silent)| (!silent.is_empty()).then(|| silent.join("; ")),
+            move |result| AppEvent::Sync { ns, result },
+        );
+        self.scope_tasks.push(task);
+    }
+
+    /// For an istiod that cannot be asked, such as one outside the cluster.
+    /// Slower: `istioctl` asks one replica at a time about the whole mesh.
+    pub(super) fn spawn_istioctl_sync_fetch(&mut self, ns: String) {
         let args = k8s::proxy_status_args(
             &ns,
             self.kube_context.as_deref(),
@@ -464,7 +481,7 @@ impl App {
     pub fn fetch_what_shows(&mut self) {
         self.spawn_resources_fetch();
 
-        self.spawn_proxy_status_fetch();
+        self.spawn_sync_fetch();
 
         // Slow, and it reads the whole namespace: only when asked for.
         if self.analysis.open || self.analysis.due {

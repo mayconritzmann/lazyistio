@@ -26,8 +26,8 @@ Usage: lazyistio [--help | --version]
 It connects to the current context of the kubeconfig (KUBECONFIG, or
 ~/.kube/config), and only reads. Press ? inside for the keys.
 
-Requires a cluster you can read. Optional: istioctl on the PATH, for the sync
-state of the workloads and :analyze.";
+Requires a cluster you can read. Optional: istioctl on the PATH, for
+:analyze.";
 
 #[tokio::main]
 async fn main() -> ExitCode {

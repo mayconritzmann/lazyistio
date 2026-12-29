@@ -87,7 +87,7 @@ pub(super) async fn http_get(
     let stream = pf.take_stream(port).context("take port-forward stream")?;
     http_get_over(stream, path)
         .await
-        .with_context(|| format!("port {port} of {pod}"))
+        .with_context(|| format!("port {port}"))
 }
 
 /// The body of the answer, unless it is an error. Does not wait for the

@@ -118,12 +118,9 @@ pub(super) fn render_workloads(frame: &mut Frame, app: &mut App, area: Rect) {
     let workloads = app.selected_ns_workloads();
     let mut right = position(&app.workloads_list, workloads.len());
     if app.proxy_status_err.is_some() {
-        let note = if app.istioctl {
-            fg(" proxy-status unavailable ", theme::YELLOW)
-        } else {
-            fg(" no istioctl ", theme::GRAY)
-        };
-        right.spans.insert(0, note);
+        right
+            .spans
+            .insert(0, fg(" sync state unavailable ", theme::YELLOW));
     }
     if !app.workloads_loaded && !workloads.is_empty() {
         right.spans.insert(0, fg(" refreshing… ", theme::GRAY));

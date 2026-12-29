@@ -245,6 +245,8 @@ pub struct App {
     pub proxy_status: Vec<ProxyStatus>,
     pub proxy_status_ns: Option<String>,
     pub proxy_status_err: Option<String>,
+    /// istiod did not answer: ask `istioctl` until the next refresh.
+    sync_from_istioctl: bool,
     /// Why the pod watch failed, apart from the fetches.
     pub err: Option<String>,
     pub commands: CommandLog,
@@ -339,6 +341,7 @@ impl App {
             proxy_status: Vec::new(),
             proxy_status_ns: None,
             proxy_status_err: None,
+            sync_from_istioctl: false,
             err: None,
             commands: CommandLog::default(),
             watch_id: 0,

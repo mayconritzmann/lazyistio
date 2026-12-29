@@ -63,6 +63,13 @@ pub enum AppEvent {
         ns: String,
         result: anyhow::Result<(Vec<AuthzPolicy>, Option<String>)>,
     },
+    /// What istiod says about the proxies of `ns`, and the replicas that did not
+    /// answer.
+    Sync {
+        ns: String,
+        result: anyhow::Result<(Vec<ProxyStatus>, Vec<String>)>,
+    },
+    /// Same, from `istioctl`.
     ProxyStatus {
         ns: String,
         result: anyhow::Result<Vec<ProxyStatus>>,
@@ -380,22 +387,34 @@ impl App {
                     self.peer_auth = Some(found);
                 }
             }
-            AppEvent::ProxyStatus { ns, result } => {
+            AppEvent::Sync { ns, result } => {
                 if self.proxy_status_ns.as_ref() != Some(&ns) {
                     return;
                 }
-                match result {
-                    Ok(status) => {
-                        self.proxy_status = status;
-                        self.proxy_status_err = None;
-                    }
-                    Err(e) => {
-                        // Best-effort: proxy-status may be unavailable if
-                        // istioctl is missing or the context is off.
-                        self.proxy_status = Vec::new();
-                        self.proxy_status_err = Some(format!("{e:#}"));
-                    }
+                if result.is_err() && self.istioctl {
+                    self.sync_from_istioctl = true;
+                    self.spawn_istioctl_sync_fetch(ns);
+                    return;
                 }
+                self.set_sync(result.map(|(proxies, _)| proxies));
+            }
+            AppEvent::ProxyStatus { ns, result } => {
+                if self.proxy_status_ns.as_ref() == Some(&ns) {
+                    self.set_sync(result);
+                }
+            }
+        }
+    }
+
+    fn set_sync(&mut self, result: anyhow::Result<Vec<ProxyStatus>>) {
+        match result {
+            Ok(proxies) => {
+                self.proxy_status = proxies;
+                self.proxy_status_err = None;
+            }
+            Err(e) => {
+                self.proxy_status = Vec::new();
+                self.proxy_status_err = Some(format!("{e:#}"));
             }
         }
     }

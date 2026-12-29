@@ -1,10 +1,11 @@
-//! The metrics of istiod.
+//! What istiod says about itself, the services and the proxies.
 
 use super::pods::pod_facts;
 use super::proxy::http_get;
 use crate::app::RegistryReading;
 use crate::mesh::istiod::{Metrics, Reading, Replica};
 use crate::mesh::registry::Registry;
+use crate::mesh::xds::{ProxyStatus, parse_syncz};
 use anyhow::{Context, Result, bail};
 use k8s_openapi::api::core::v1::Pod;
 use kube::Client;
@@ -82,6 +83,44 @@ async fn read_replica(client: Client, namespace: &str, port: u16, pod: Pod) -> R
         restarts,
         metrics,
     }
+}
+
+/// Whether the proxies of `namespace` are up to date, and the replicas that did
+/// not say. Each proxy is connected to one replica, so all of them are asked.
+pub async fn fetch_sync(
+    client: Client,
+    istiod: &str,
+    port: u16,
+    namespace: &str,
+) -> Result<(Vec<ProxyStatus>, Vec<String>)> {
+    let pods = istiod_pods(&client, istiod).await?;
+    let running = pods
+        .into_iter()
+        .filter(|p| p.status.as_ref().and_then(|s| s.phase.as_deref()) == Some("Running"))
+        .filter_map(|p| p.metadata.name);
+    let path = format!("/debug/syncz?namespace={namespace}");
+    let read = running.map(|name| {
+        let (client, path) = (client.clone(), &path);
+        async move {
+            let get = http_get(client, istiod, &name, port, path);
+            match tokio::time::timeout(Duration::from_secs(10), get).await {
+                Ok(Ok(body)) => parse_syncz(&body).map_err(|e| format!("{name}: {e}")),
+                Ok(Err(e)) => Err(format!("{name}: {e:#}")),
+                Err(_) => Err(format!("{name}: no answer in 10s")),
+            }
+        }
+    });
+    let answers = futures::future::join_all(read).await;
+    let all = answers.len();
+    let (proxies, silent): (Vec<_>, Vec<_>) = answers.into_iter().partition(Result::is_ok);
+    let silent: Vec<String> = silent.into_iter().filter_map(Result::err).collect();
+    if all == 0 {
+        bail!("no running pod labeled app=istiod in {istiod}");
+    }
+    if silent.len() == all {
+        bail!("{}", silent.join("; "));
+    }
+    Ok((proxies.into_iter().flatten().flatten().collect(), silent))
 }
 
 /// Every service of the mesh and where it runs, from the debug interface of one

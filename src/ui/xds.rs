@@ -140,11 +140,10 @@ fn sync_line(app: &App) -> Line<'static> {
             theme::YELLOW,
         ),
         Some(SyncStatus::NotSent) => fg("○ istiod has nothing to send for some types", theme::GRAY),
-        None if app.proxy_status_err.is_some() => fg(
-            "○ sync status unavailable (istioctl proxy-status)",
-            theme::GRAY,
-        ),
-        None => fg("○ sync status not reported", theme::GRAY),
+        None if app.proxy_status_err.is_some() => {
+            fg("○ sync state unavailable (see Command log)", theme::GRAY)
+        }
+        None => fg("○ sync state not reported", theme::GRAY),
     };
     let all = app.envoy.as_ref().map_or(&[][..], |e| &e.pushed);
     let rejected = all
