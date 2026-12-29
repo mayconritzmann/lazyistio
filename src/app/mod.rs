@@ -41,6 +41,7 @@ use crate::mesh::inbound::Inbound;
 use crate::mesh::observability::AccessLog;
 use crate::mesh::pushed::Kind;
 use crate::mesh::xds::ProxyStatus;
+use crate::mesh::ztunnel;
 use anyhow::Result;
 use ratatui::widgets::ListState;
 use std::collections::HashMap;
@@ -236,6 +237,8 @@ pub struct App {
     pub access_cursor: usize,
     /// Where `selected_resource` was opened from, if not from its panel.
     pub opened_from: Option<OpenedFrom>,
+    /// The ztunnel of the open pod, in ambient mode.
+    pub ztunnel: Loaded<ztunnel::View>,
     /// What else enforces policies on the open pod, in ambient mode.
     pub ambient: Loaded<ambient::Evidence>,
     /// Whether the proxies of the selected namespace are up to date.
@@ -325,6 +328,7 @@ impl App {
             access_cursor: 0,
             opened_from: None,
             analysis: Analysis::default(),
+            ztunnel: Loaded::default(),
             ambient: Loaded::default(),
             sync: Loaded::default(),
             sync_from_istioctl: false,

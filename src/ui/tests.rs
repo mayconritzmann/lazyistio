@@ -3604,7 +3604,7 @@ async fn workloads_show_their_data_plane() {
 
 #[tokio::test]
 async fn ambient_pods_are_not_asked_for_an_envoy() {
-    const NOTICE: &str = "this pod has no Envoy of its own: it is in ambient mode";
+    const NOTICE: &str = "reading the ztunnel of its node";
     let mut app = ambient_app();
     // What the fixture already has in the log does not count.
     let before = app.commands.entries().len();
@@ -3615,7 +3615,7 @@ async fn ambient_pods_are_not_asked_for_an_envoy() {
             .iter()
             .any(|c| c.text.contains("proxy-config") || c.text.contains("istio-proxy"))
     };
-    for tab in ["1", "2", "3", "4", "6", "7"] {
+    for tab in ["1", "2", "3", "6", "7"] {
         press(&mut app, tab);
         app.fetch_what_shows();
         let screen = draw(&mut app, 180, 50);
@@ -4134,4 +4134,107 @@ async fn an_ingress_gateway_skips_the_waypoint_unless_told(
     let evidence = simulated_ambient(nobody, Some(ingress()), labels);
     app.apply(AppEvent::Simulated { id, evidence });
     row(&draw(&mut app, 180, 50), expected);
+}
+
+/// reviews-v1 in ambient mode, with what its ztunnel says.
+fn ambient_app_with_ztunnel() -> App {
+    let mut app = ambient_app();
+    let w = app.selected_workload.clone().unwrap();
+    let dump = json!({
+        "version": {"istioVersion": "1.29.4"},
+        "workloads": [
+            {"uid": "a", "name": w.name, "namespace": "default", "protocol": "HBONE",
+             "status": "Healthy", "workloadIps": ["10.0.0.1"], "authorizationPolicies": ["default/only-get"],
+             "services": ["default/reviews.default.svc.cluster.local"]},
+            {"uid": "b", "name": "legacy-0", "namespace": "old", "protocol": "TCP",
+             "status": "Unhealthy", "workloadIps": ["10.0.0.2"]}],
+        "policies": [{"name": "only-get", "namespace": "default", "action": "Allow",
+            "scope": "WorkloadSelector", "rules": []}],
+        "services": [
+            {"name": "reviews", "namespace": "default", "ports": {"9080": 9080},
+             "waypoint": {"destination": "default/waypoint.default.svc.cluster.local"},
+             "endpoints": {"a": {"status": "Healthy", "workloadUid": "a"}}},
+            {"name": "legacy", "namespace": "old", "ports": {"80": 8080},
+             "endpoints": {"b": {"status": "Unhealthy", "workloadUid": "b"}}}],
+    });
+    let id = (w.namespace.as_str(), w.name.as_str());
+    let view = crate::mesh::ztunnel::View::new(&dump, "node-1", id, &w.service_account);
+    app.ztunnel = Loaded::ready(&format!("default/{}", w.name), view);
+    app.peer_auth = Loaded::ready("default", (vec![], None));
+    app
+}
+
+#[rstest]
+#[tokio::test]
+async fn tabs_of_an_ambient_pod_come_from_ztunnel(
+    #[values((80, 24), (120, 36), (180, 50))] (w, h): (u16, u16),
+) {
+    let mut app = ambient_app_with_ztunnel();
+    app.detail_tab = 0;
+    let screen = draw(&mut app, w, h);
+    row(&screen, "ztunnel does not route HTTP");
+    assert!(row(&screen, "waypoint default/waypoint").contains("reviews"));
+    app.detail_tab = 1;
+    let screen = draw(&mut app, w, h);
+    assert!(row(&screen, "legacy.old").contains("0/1"));
+    app.detail_tab = 2;
+    let screen = draw(&mut app, w, h);
+    assert!(row(&screen, "10.0.0.2").contains("TCP"));
+    row(&screen, "✗ UNHEALTHY");
+    app.detail_tab = XDS_TAB;
+    let screen = draw(&mut app, w, h);
+    assert!(row(&screen, "AP/default/only-get").contains("▲ no rule"));
+    row(&screen, "HBONE: others call it with mTLS");
+    assert_eq!(copied(&mut app).0, "report of ztunnel");
+    app.detail_tab = MTLS_TAB;
+    let screen = draw(&mut app, w, h);
+    row(&screen, "✗ ztunnel has no certificate");
+    row(&screen, "1 of 2 services are called by HBONE");
+    row(&screen, "legacy.old  plaintext to 1 of 1 pods");
+}
+
+#[rstest]
+#[tokio::test]
+async fn logs_of_an_ambient_pod_are_its_connections(
+    #[values((80, 24), (120, 36), (180, 50))] (w, h): (u16, u16),
+) {
+    let mut app = ambient_app_with_ztunnel();
+    app.detail_tab = LOGS_TAB;
+    let pod = app.selected_workload.as_ref().unwrap().name.clone();
+    let line = format!(
+        "2026-12-29T12:31:04.6Z\terror\taccess\tconnection complete\tsrc.addr=10.0.0.3:39040 \
+         src.workload=\"curl-1\" src.namespace=\"old\" src.identity=\"spiffe://c/ns/old/sa/curl\" \
+         dst.addr=10.0.0.1:15008 dst.hbone_addr=10.0.0.1:9080 dst.workload=\"{pod}\" \
+         dst.namespace=\"default\" direction=\"inbound\" bytes_sent=0 bytes_recv=0 duration=\"0ms\" \
+         error=\"connection closed due to policy rejection: allow policies exist, but none allowed\""
+    );
+    app.logs = Loaded::ready(&format!("default/{pod}"), line);
+    let screen = draw(&mut app, w, h);
+    let shown = row(&screen, "← old/curl-1");
+    assert!(
+        shown.contains("12:31:04") && shown.contains(":9080 mTLS"),
+        "{shown}"
+    );
+    press(&mut app, "\n");
+    let screen = draw(&mut app, w, h);
+    row(&screen, "an ALLOW policy covers the pod");
+    row(&screen, "spiffe://c/ns/old/sa/curl");
+    app.request = None;
+    app.logs = Loaded::ready(&format!("default/{pod}"), String::new());
+    row(
+        &draw(&mut app, w, h),
+        "connections are logged when they end",
+    );
+}
+
+#[tokio::test]
+async fn ambient_mode_has_no_mode_without_mtls() {
+    let mut app = ambient_app_with_ztunnel();
+    app.detail_tab = MTLS_TAB;
+    let pa = json!({"metadata": {"namespace": "default", "name": "off"}, "spec": {"mtls": {"mode": "DISABLE"}}});
+    app.peer_auth = Loaded::ready("default", (vec![pa], None));
+    row(
+        &draw(&mut app, 180, 50),
+        "not supported in ambient mode, and ignored",
+    );
 }

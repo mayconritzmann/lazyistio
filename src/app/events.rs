@@ -14,6 +14,7 @@ use crate::mesh::gateway::Gateway;
 use crate::mesh::inbound::{Inbound, Ref};
 use crate::mesh::istiod::Reading;
 use crate::mesh::xds::ProxyStatus;
+use crate::mesh::ztunnel;
 use ratatui::widgets::ListState;
 use std::time::Duration;
 
@@ -61,6 +62,7 @@ pub enum AppEvent {
         Ticket,
         anyhow::Result<(Vec<serde_json::Value>, Option<String>)>,
     ),
+    Ztunnel(Ticket, anyhow::Result<ztunnel::View>),
     /// What enforces policies on a pod in ambient mode.
     Ambient(Ticket, anyhow::Result<ambient::Evidence>),
     /// What the simulated request meets, matched by `id`.
@@ -341,6 +343,9 @@ impl App {
             }
             AppEvent::ProxyStatus(ticket, result) => {
                 self.sync.receive(ticket, result);
+            }
+            AppEvent::Ztunnel(ticket, result) => {
+                self.ztunnel.receive(ticket, result);
             }
             AppEvent::Ambient(ticket, result) => {
                 self.ambient.receive(ticket, result);

@@ -21,6 +21,7 @@ use super::text::{
 use super::theme;
 use super::whereis::where_view;
 use super::xds::xds_view;
+use super::ztunnel::ztunnel_body;
 use crate::app::{App, Focus, MTLS_TAB, XDS_TAB};
 use crate::mesh::envoy;
 use ratatui::Frame;
@@ -361,7 +362,11 @@ pub(super) fn detail_view(app: &App, max: usize) -> Option<DetailView> {
         });
     }
     let (ns, sa) = (&w.namespace, &w.service_account);
-    let version = w.proxy_version.as_deref().unwrap_or("-");
+    let version = match w.proxy_version.as_deref() {
+        Some(version) => format!("proxy {version}"),
+        None if app.is_ambient(w) => "ambient".to_string(),
+        None => "proxy -".to_string(),
+    };
     let routes = app.showing_inbound() || (app.showing_routes() && app.envoy.is_some());
     let (head, body, cursor, foot) = if routes {
         routes_view(app, max)
@@ -379,8 +384,8 @@ pub(super) fn detail_view(app: &App, max: usize) -> Option<DetailView> {
     Some(DetailView {
         title: truncate_pod(&w.name, max),
         facts: vec![
-            format!(" {ns} · sa/{sa} · proxy {version} "),
-            format!(" {ns} · proxy {version} "),
+            format!(" {ns} · sa/{sa} · {version} "),
+            format!(" {ns} · {version} "),
             format!(" {ns} "),
         ],
         tabs: &TABS,
@@ -513,24 +518,9 @@ pub(super) fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 pub(super) fn detail_body(app: &App, max: usize) -> Vec<Line<'static>> {
-    if app
-        .selected_workload
-        .as_ref()
-        .is_some_and(|w| app.is_ambient(w))
-    {
-        let more = "its data is in ztunnel and in the waypoint, which this tab does not cover \
-                    yet. Access, 5, does";
-        return [
-            wrap_line(
-                Line::from(fg(
-                    "this pod has no Envoy of its own: it is in ambient mode",
-                    theme::PURPLE,
-                )),
-                max,
-            ),
-            wrap_line(hint(more), max),
-        ]
-        .concat();
+    let workload = app.selected_workload.as_ref();
+    if let Some(w) = workload.filter(|w| app.is_ambient(w) && !app.showing_logs()) {
+        return ztunnel_body(app, w, max, unix_now());
     }
     match app.detail_tab {
         // With the config at hand, `routes_view` and `xds_view` take over.

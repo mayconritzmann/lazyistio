@@ -19,19 +19,23 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// They share a cluster, and one of them breaks it for a while.
 static CLUSTER: Mutex<()> = Mutex::const_new(());
 
-struct Lazyistio {
-    app: App,
+pub struct Lazyistio {
+    pub app: App,
     _alone: MutexGuard<'static, ()>,
 }
 
 impl Lazyistio {
     /// Started the way `main` does it, in the namespace of bookinfo.
     async fn start() -> Self {
+        Self::start_in("kind-lazyistio-lab").await
+    }
+
+    pub async fn start_in(context: &str) -> Self {
         let alone = CLUSTER.lock().await;
         let cluster = k8s::connect().await.expect("a cluster");
         assert_eq!(
             cluster.context.as_deref(),
-            Some("kind-lazyistio-lab"),
+            Some(context),
             "these tests change the cluster: only the lab will do"
         );
         let mut app = App::new(cluster.client, cluster.config);
@@ -52,7 +56,7 @@ impl Lazyistio {
         lazyistio
     }
 
-    fn press(&mut self, keys: &str) {
+    pub fn press(&mut self, keys: &str) {
         for key in keys.chars() {
             let code = match key {
                 '\n' => KeyCode::Enter,
@@ -64,7 +68,7 @@ impl Lazyistio {
         }
     }
 
-    fn simulate(&mut self, request: &str) {
+    pub fn simulate(&mut self, request: &str) {
         self.press(&format!(":simulate\n{}{request}\n", "\x08".repeat(90)));
     }
 
@@ -83,7 +87,7 @@ impl Lazyistio {
     }
 
     /// Wait until all of it shows.
-    async fn see(&mut self, expected: &[&str]) -> String {
+    pub async fn see(&mut self, expected: &[&str]) -> String {
         let start = Instant::now();
         loop {
             let screen = self.screen();

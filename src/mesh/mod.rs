@@ -21,3 +21,4 @@ pub mod sidecar;
 pub mod simulate;
 pub mod time;
 pub mod xds;
+pub mod ztunnel;

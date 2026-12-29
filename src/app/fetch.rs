@@ -115,6 +115,7 @@ impl App {
         self.peer_auth.clear();
         self.inbound.expire();
         self.ambient.expire();
+        self.ztunnel.expire();
         if self.istiod.open {
             self.spawn_istiod_fetch();
         }
@@ -343,13 +344,29 @@ impl App {
         let Some(w) = &self.selected_workload else {
             return;
         };
-        if self.is_ambient(w) {
-            return;
-        }
         let key = format!("{}/{}", w.namespace, w.name);
+        let ambient = self.is_ambient(w);
         let Some(ticket) = self.logs.start(&key) else {
             return;
         };
+        if ambient {
+            let (client, w) = (self.client.clone(), w.clone());
+            let near = self.profile.istiod_namespace.clone();
+            let lines = self.profile.log_lines;
+            let command = format!(
+                "kubectl logs -n {near} <ztunnel of {}> --tail={} | grep {}",
+                w.enrolment.node,
+                k8s::shared_tail(lines),
+                w.name
+            );
+            self.spawn_logged(
+                (command, false),
+                async move { k8s::fetch_ztunnel_logs(client, w, near, lines).await },
+                |_| None,
+                move |result| AppEvent::Logs(ticket, result),
+            );
+            return;
+        }
         let client = self.client.clone();
         let namespace = w.namespace.clone();
         let pod = w.name.clone();
@@ -431,6 +448,31 @@ impl App {
             async move { Ok(k8s::gather_ambient(client, w, istiod, root).await) },
             |ev| (!ev.missing.is_empty()).then(|| ev.missing.join("; ")),
             move |result| AppEvent::Ambient(ticket, result),
+        );
+    }
+
+    pub(super) fn spawn_ztunnel_fetch(&mut self) {
+        let Some(w) = self.selected_workload.clone() else {
+            return;
+        };
+        if !self.is_ambient(&w) {
+            return;
+        }
+        let key = format!("{}/{}", w.namespace, w.name);
+        let Some(ticket) = self.ztunnel.start(&key) else {
+            return;
+        };
+        let client = self.client.clone();
+        let near = self.profile.istiod_namespace.clone();
+        let command = format!(
+            "istioctl ztunnel-config all --node {} -o json",
+            w.enrolment.node
+        );
+        self.spawn_logged(
+            (command, false),
+            async move { k8s::fetch_ztunnel(client, w, near).await },
+            |_| None,
+            move |result| AppEvent::Ztunnel(ticket, result),
         );
     }
 
@@ -518,6 +560,10 @@ impl App {
         // What comes in is read from other pods: only when asked for.
         if self.showing_inbound() || self.simulating_gateway() {
             self.spawn_inbound_fetch();
+        }
+
+        if !matches!(self.detail_tab, LOGS_TAB | ACCESS_TAB) && !self.showing_inbound() {
+            self.spawn_ztunnel_fetch();
         }
 
         if self.detail_tab == ACCESS_TAB {

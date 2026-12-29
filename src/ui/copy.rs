@@ -167,7 +167,11 @@ pub(super) fn copy_detail(app: &App) -> Option<Copyable> {
             app.log_lines().get(app.log_cursor()?)?.to_string(),
         );
     }
-    app.selected_workload.as_ref()?;
+    let w = app.selected_workload.as_ref()?;
+    if app.is_ambient(w) && !app.showing_inbound() && !app.on_access_tab() {
+        app.ztunnel.value()?;
+        return copy("report of ztunnel", plain(&detail_body(app, 400)));
+    }
     if app.on_routes_tab() {
         let (rows, at) = app.table_rows();
         let item = rows.get(at)?;

@@ -25,6 +25,7 @@ mod text;
 mod theme;
 mod whereis;
 mod xds;
+mod ztunnel;
 
 pub use copy::{Copyable, copyable};
 

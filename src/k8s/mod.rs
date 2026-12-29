@@ -15,6 +15,7 @@ mod pods;
 mod proxy;
 mod resources;
 mod simulation;
+mod ztunnel;
 
 pub use ambient::gather_ambient;
 pub use cluster::{ClusterInfo, context_name_from, fetch};
@@ -35,6 +36,7 @@ pub use resources::{
     fetch_peer_authentications,
 };
 pub use simulation::{SimulationEvidence, gather_simulation};
+pub use ztunnel::{fetch_ztunnel, fetch_ztunnel_logs, shared_tail};
 
 #[cfg(test)]
 pub use cluster::IstiodProbe;

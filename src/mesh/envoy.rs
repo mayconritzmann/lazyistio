@@ -421,10 +421,18 @@ pub fn route_rows(config_dump: &Value) -> Vec<RouteRow> {
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or("");
+        // A waypoint has one for each Service, and takes any host in it.
+        let served = config
+            .starts_with(SERVED)
+            .then(|| parse_cluster_name(config))
+            .flatten()
+            .map(|c| format!("{}:{}", c.fqdn, c.port));
+        let config = served.as_deref().unwrap_or(config);
         for vhost in vhosts_of(route_config) {
             let name = vhost.get("name").and_then(Value::as_str).unwrap_or("");
+            let name = served.as_deref().unwrap_or(name);
             let catch_all = is_catch_all(name);
-            if is_internal(name) || !seen.insert((config, name)) {
+            if is_internal(name) || !seen.insert((config.to_string(), name.to_string())) {
                 continue;
             }
             let domains = vhost["domains"].as_array().into_iter().flatten();
@@ -437,6 +445,10 @@ pub fn route_rows(config_dump: &Value) -> Vec<RouteRow> {
             let domains: Arc<[String]> = domains.into();
             let https_only = vhost["require_tls"].as_str().is_some_and(|v| v != "NONE");
             for (route, source) in routes_with_source(vhost, &facts) {
+                // How a waypoint takes the tunnel itself.
+                if source["match"].get("connect_matcher").is_some() {
+                    continue;
+                }
                 // Every port has the same catch-all: one row is enough.
                 if catch_all && let Some(known) = catch_alls.iter_mut().find(|r| r.route == route) {
                     known.merged += 1;
@@ -764,6 +776,10 @@ pub fn short_cluster(name: &str, from_namespace: &str) -> String {
     }
 }
 
+/// Direction of the clusters and routes of a waypoint, for each Service it
+/// serves.
+const SERVED: &str = "inbound-vip";
+
 /// A parsed Istio cluster name: `outbound|9080|v1|reviews.bookinfo.svc.cluster.local`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClusterName {
@@ -790,9 +806,16 @@ pub fn parse_cluster_name(name: &str) -> Option<ClusterName> {
         ),
         _ => return None,
     };
-    if direction != "inbound" && direction != "outbound" {
-        return None;
-    }
+    // Of a waypoint: `inbound-vip|9080|http/v1|reviews...` has the protocol
+    // before the subset. Seen from there, it goes out.
+    let (direction, subset) = match direction {
+        "inbound" | "outbound" => (direction, subset),
+        SERVED => {
+            let subset = subset.and_then(|s| Some(s.split_once('/')?.1.to_string()));
+            ("outbound", subset)
+        }
+        _ => return None,
+    };
     let port: u32 = port.parse().ok()?;
     // Outbound clusters always carry a service FQDN; inbound ones
     // (`inbound|9080||`) legitimately have an empty last field.
@@ -876,7 +899,20 @@ pub fn parse_endpoints(config_dump: &Value) -> Vec<EndpointEntry> {
         let cluster = config["cluster_name"].as_str().unwrap_or("");
         for locality in config["endpoints"].as_array().into_iter().flatten() {
             for lb in locality["lb_endpoints"].as_array().into_iter().flatten() {
-                let socket = &lb["endpoint"]["address"]["socket_address"];
+                let address = &lb["endpoint"]["address"];
+                let socket = &address["socket_address"];
+                // Pods in ambient mode are behind a listener of this same Envoy,
+                // which takes the connection to them by HBONE.
+                let tunnel = address["envoy_internal_address"]["endpoint_id"]
+                    .as_str()
+                    .and_then(|id| id.rsplit_once(':'));
+                let (ip, port) = match tunnel {
+                    Some((ip, port)) => (ip, port.parse().unwrap_or(0)),
+                    None => (
+                        socket["address"].as_str().unwrap_or(""),
+                        socket["port_value"].as_u64().unwrap_or(0) as u32,
+                    ),
+                };
                 // `workload;namespace;service;revision;cluster`.
                 let workload = lb["metadata"]["filter_metadata"]["istio"]["workload"].as_str();
                 let origin = workload
@@ -884,8 +920,8 @@ pub fn parse_endpoints(config_dump: &Value) -> Vec<EndpointEntry> {
                     .filter(|c| !c.is_empty());
                 out.push(EndpointEntry {
                     cluster: cluster.to_string(),
-                    address: socket["address"].as_str().unwrap_or("").to_string(),
-                    port: socket["port_value"].as_u64().unwrap_or(0) as u32,
+                    address: ip.to_string(),
+                    port,
                     health: lb["health_status"]
                         .as_str()
                         .unwrap_or("UNKNOWN")
@@ -1178,5 +1214,43 @@ mod tests {
             (Some("west"), 6, 1)
         );
         assert_eq!(EnvoyView::new(&json!({})).node, Node::default());
+    }
+
+    // As istiod 1.29.4 sends them.
+    #[test]
+    fn a_waypoint_has_a_route_config_for_each_service() {
+        let host = "reviews.default.svc.cluster.local";
+        let endpoint = json!({"endpoint": {"address": {"envoy_internal_address": {
+            "server_listener_name": "connect_originate", "endpoint_id": "10.244.0.29:9080"}}},
+            "health_status": "HEALTHY"});
+        let name = |s: &str| format!("inbound-vip|9080|{s}|{host}");
+        let dump = json!({"configs": [
+            {"static_route_configs": [
+                {"route_config": {"name": "default", "virtual_hosts": [{"name": "default", "domains": ["*"],
+                    "routes": [{"match": {"connect_matcher": {}}, "route": {"cluster": "main_internal"}}]}]}},
+                {"route_config": {"name": name("http"), "virtual_hosts": [{"name": "inbound|http|9080",
+                    "domains": ["*"], "routes": [{"match": {"prefix": "/"}, "route": {"cluster": name("http/v1")}}]}]}}]},
+            {"dynamic_endpoint_configs": [{"endpoint_config": {"cluster_name": name("http/v1"),
+                "endpoints": [{"lb_endpoints": [endpoint]}]}}]},
+        ]});
+        let rows = route_rows(&dump);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].vhost, format!("{host}:9080"));
+        let dest = &destinations(&rows[0].route)[0];
+        assert_eq!(dest.endpoints, Some((1, 1)));
+        assert_eq!(
+            short_cluster(&dest.cluster, "default"),
+            "reviews · v1 :9080"
+        );
+        let found = &parse_endpoints(&dump)[0];
+        assert_eq!((found.address.as_str(), found.port), ("10.244.0.29", 9080));
+        // Whatever the host says, a request to the service takes them.
+        let request = crate::mesh::simulate::Request::parse("GET reviews:9080/x").unwrap();
+        let proxy = crate::mesh::simulate::Proxy::Sidecar("default");
+        let found = crate::mesh::simulate::resolve(&rows, &request, proxy);
+        assert!(matches!(
+            found.outcome,
+            crate::mesh::simulate::Outcome::Route(_)
+        ));
     }
 }
