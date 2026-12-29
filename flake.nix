@@ -34,7 +34,9 @@
           };
           cargoLock.lockFile = ./Cargo.lock;
 
-          # The tests talk to servers of their own.
+          # The tests talk to servers of their own, with a client that wants the
+          # certificates of the system. The sandbox of a build has none.
+          nativeCheckInputs = [ pkgs.cacert ];
           __darwinAllowLocalNetworking = true;
 
           meta = {
