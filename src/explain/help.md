@@ -154,6 +154,19 @@ From then on, the resources with problems are marked in Istio resources, and r r
 - ▲ | warning: it may not do what is expected
 - ○ | worth knowing
 
+# migrate | To ambient mode
+What this namespace has to change to leave sidecars for ambient mode, from its resources, pods and labels. Nothing is changed. Resources of the root namespace apply here too, and are checked there.
+ATTACH needs targetRefs, WAYPOINT needs a waypoint, UNSUPPORTED has no equivalent, IGNORED has no effect, and ENROLL is about labels and pods.
+## Keys
+- ↑↓ | choose a message
+- enter | open its resource
+- / | filter by code, resource or text
+- esc | close
+## Symbols
+- ✗ | it stops working, or is no longer enforced
+- ▲ | it changes, or needs a waypoint
+- ○ | worth knowing
+
 # mtls | mTLS
 Certificates this proxy really has, what the pod accepts from callers, and which destinations it calls without mTLS.
 ## Keys

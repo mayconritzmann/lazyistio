@@ -3,10 +3,11 @@
 
 use super::view::has_text;
 use super::{ACCESS_TAB, App, Focus};
-use crate::k8s::IstioResource;
+use crate::k8s::{IstioResource, is_injected};
 use crate::mesh::access::{self, Report};
 use crate::mesh::ambient::{self, AmbientReport};
 use crate::mesh::analyze::{AnalyzeMessage, Severity};
+use crate::mesh::migration::{self, Place};
 use crate::mesh::mtls::{self, Accepts, Mode};
 use serde_json::json;
 use std::collections::HashMap;
@@ -14,6 +15,10 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct Analysis {
     pub open: bool,
+    /// It shows what a move to ambient mode needs, and not `istioctl analyze`.
+    pub migration: bool,
+    /// For the migration. `None` until the resources are read.
+    pub findings: Option<Vec<AnalyzeMessage>>,
     pub cursor: usize,
     /// To be run again: the resources were read again.
     pub(super) due: bool,
@@ -148,10 +153,41 @@ impl App {
         self.focus = Focus::Detail;
     }
 
-    pub(super) fn open_analysis(&mut self) {
+    /// Check again what is on screen about a migration: it is cheap, and the
+    /// resources and pods change.
+    pub(super) fn check_migration(&mut self) {
+        if !(self.analysis.open && self.analysis.migration) {
+            return;
+        }
+        let place = self.selected_namespace().map(|ns| {
+            let info = self.namespaces.iter().find(|n| n.name == ns);
+            let pods = self.ns_workloads();
+            let on_host = pods.iter().filter(|w| w.enrolment.host_network);
+            Place {
+                namespace: ns.to_string(),
+                injected: info.is_some_and(|n| is_injected(&n.injection)),
+                ambient: info.is_some_and(|n| n.ambient),
+                with_sidecar: pods.iter().filter(|w| w.has_sidecar).count(),
+                host_network: on_host.map(|w| w.name.clone()).collect(),
+            }
+        });
+        self.analysis.findings = place
+            .filter(|p| self.resources_loaded && self.resources_ns.as_ref() == Some(&p.namespace))
+            .map(|place| {
+                let all = self
+                    .resources
+                    .iter()
+                    .map(|r| (r.kind.as_str(), &r.manifest));
+                migration::check(&place, all)
+            });
+    }
+
+    pub(super) fn open_analysis(&mut self, migration: bool) {
         self.uncover();
         self.filters.analysis.clear();
         self.analysis.open = true;
+        self.analysis.migration = migration;
+        self.check_migration();
         self.analysis.cursor = 0;
         self.detail_scroll = 0;
         self.focus = Focus::Detail;
@@ -160,7 +196,12 @@ impl App {
     /// Messages that pass the filter.
     pub fn visible_messages(&self) -> Vec<&AnalyzeMessage> {
         let filter = &self.filters.analysis;
-        let all = self.analyze.value().into_iter().flatten();
+        let all = if self.analysis.migration {
+            self.analysis.findings.as_ref()
+        } else {
+            self.analyze.value()
+        };
+        let all = all.into_iter().flatten();
         all.filter(|m| {
             [&m.code, &m.message, m.resource.as_deref().unwrap_or("")]
                 .iter()

@@ -70,6 +70,17 @@ pub(super) fn istiod_view(app: &App, max: usize) -> (Lines, Lines) {
             }
         }
     }
+    if let Some(nodes) = &reading.ambient {
+        text.extend([Line::default(), heading("Ambient data plane")]);
+        for (at, what) in crate::mesh::nodes::checks(nodes) {
+            let (mark, color) = level(at);
+            let shown = if at > Level::Info { color } else { theme::TEXT };
+            text.push(Line::from(vec![
+                fg(format!("{mark} "), color),
+                fg(what, shown),
+            ]));
+        }
+    }
     (head, text)
 }
 

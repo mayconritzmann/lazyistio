@@ -180,7 +180,8 @@ impl App {
                 self.detail_scroll = 0;
                 self.focus = Focus::Detail;
             }
-            Command::Analyze => self.open_analysis(),
+            Command::Analyze => self.open_analysis(false),
+            Command::Migrate => self.open_analysis(true),
             Command::Istiod => self.open_istiod(),
             Command::Where(host) => self.open_where(host)?,
             Command::Explain(code) => self.open_explain(code.as_deref()),

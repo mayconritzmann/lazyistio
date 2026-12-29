@@ -165,7 +165,7 @@ impl App {
         let ns = self.profile.istiod_namespace.clone();
         let port = self.profile.istiod_metrics_port;
         let command = format!(
-            "kubectl get pods -n {ns} -l app=istiod; kubectl get --raw /api/v1/namespaces/{ns}/pods/<istiod pod>:{port}/proxy/metrics"
+            "kubectl get pods -n {ns} -l app=istiod; kubectl get --raw /api/v1/namespaces/{ns}/pods/<istiod pod>:{port}/proxy/metrics; kubectl get nodes; kubectl get pods -A -l app=ztunnel -o wide; kubectl get pods -A -l k8s-app=istio-cni-node -o wide"
         );
         self.spawn_logged(
             (command, false),

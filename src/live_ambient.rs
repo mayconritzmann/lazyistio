@@ -158,3 +158,47 @@ async fn a_waypoint_shows_its_own_routes_and_endpoints() {
         .await;
     println!("{screen}");
 }
+
+#[tokio::test]
+#[ignore = "requires live cluster: kind-lazyistio-ambient"]
+async fn the_simulation_of_an_ambient_pod_agrees_with_requests() {
+    let mut app = on("default", "curl").await;
+    let cases = [
+        (
+            "reviews:9080/reviews/0",
+            "403",
+            "403: reviews :9080 denies the request",
+        ),
+        (
+            "details:9080/details/0",
+            "503",
+            "refused by the ztunnel of details",
+        ),
+        ("ratings:9080/health", "200", "The request reaches ratings"),
+        (
+            "ratings:1234/",
+            "000",
+            "The connection is closed: ratings is served on port 9080",
+        ),
+    ];
+    for (url, status, said) in cases {
+        assert_eq!(get("default", &format!("http://{url}")), status, "{url}");
+        app.simulate(&format!("GET {url}"));
+        let screen = app.see(&[said]).await;
+        println!("{screen}");
+        app.press("\x1b");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires live cluster: kind-lazyistio-ambient"]
+async fn the_nodes_and_the_migration_are_checked() {
+    let mut app = on("legacy", "curl").await;
+    app.press(":migrate\n");
+    println!("{}", app.see(&["To ambient mode", "ENROLL"]).await);
+    app.press("\x1b:istiod\n");
+    let screen = app
+        .see(&["Ambient data plane", "nodes are fine", "ztunnel 1."])
+        .await;
+    println!("{screen}");
+}

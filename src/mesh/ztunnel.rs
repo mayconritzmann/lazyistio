@@ -65,6 +65,8 @@ pub struct Endpoint {
     pub address: String,
     pub healthy: bool,
     pub hbone: bool,
+    /// Its own port for each of the service.
+    pub ports: BTreeMap<u64, u64>,
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -165,6 +167,12 @@ fn service(s: &Value, by_uid: &HashMap<&str, &Value>) -> Service {
                 address: address.unwrap_or_default().to_string(),
                 healthy: e["status"] == "Healthy",
                 hbone: workload.is_some_and(|w| w["protocol"] == "HBONE"),
+                ports: e["port"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(port, target)| Some((port.parse().ok()?, target.as_u64()?)))
+                    .collect(),
             }
         })
         .collect();

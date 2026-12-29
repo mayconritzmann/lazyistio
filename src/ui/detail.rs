@@ -60,6 +60,7 @@ pub(super) const CONFIG_TABS: [(&str, &str); 1] = [("Mesh", "Mesh")];
 
 pub(super) const ISTIOD_TABS: [(&str, &str); 1] = [("Health", "Health")];
 
+pub(super) const MIGRATE_TABS: [(&str, &str); 1] = [("To ambient mode", "To ambient mode")];
 pub(super) const ANALYZE_TABS: [(&str, &str); 1] = [("Messages", "Messages")];
 
 pub(super) const WHERE_TABS: [(&str, &str); 1] = [("Clusters", "Clusters")];
@@ -215,12 +216,21 @@ pub(super) fn detail_view(app: &App, max: usize) -> Option<DetailView> {
     if app.analysis.open {
         let (head, body, cursor, foot) = analyze_view(app, max);
         return Some(DetailView {
-            title: "Analyze".to_string(),
+            title: if app.analysis.migration {
+                "Migrate"
+            } else {
+                "Analyze"
+            }
+            .to_string(),
             facts: vec![
                 format!(" {} ", app.selected_namespace().unwrap_or("")),
                 String::new(),
             ],
-            tabs: &ANALYZE_TABS,
+            tabs: if app.analysis.migration {
+                &MIGRATE_TABS
+            } else {
+                &ANALYZE_TABS
+            },
             tab: 0,
             body,
             cursor,

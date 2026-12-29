@@ -67,8 +67,11 @@ pub async fn gather_simulation(
     gateway: Option<Ref>,
     root_namespace: String,
     istiod_namespace: String,
+    // Whose policies count too, besides the ones of the services.
+    others: Vec<String>,
 ) -> SimulationEvidence {
     let mut namespaces: BTreeSet<&String> = services.iter().map(|(ns, _)| ns).collect();
+    namespaces.extend(&others);
     namespaces.extend(gateway.iter().map(|(ns, _)| ns));
     let root = root_namespace.as_str();
     let (pods, policies, peer_auth, gateway) = tokio::join!(

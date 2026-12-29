@@ -8,6 +8,7 @@ use crate::commands::Outcome;
 use crate::k8s;
 use crate::mesh::diagnose;
 use crate::mesh::envoy::EnvoyView;
+use crate::mesh::inbound::Ref;
 use anyhow::Result;
 use ratatui::widgets::ListState;
 use std::future::Future;
@@ -116,6 +117,7 @@ impl App {
         self.inbound.expire();
         self.ambient.expire();
         self.ztunnel.expire();
+        self.waypoint.expire();
         if self.istiod.open {
             self.spawn_istiod_fetch();
         }
@@ -499,6 +501,24 @@ impl App {
         );
     }
 
+    fn spawn_waypoint_fetch(&mut self, id: Ref) {
+        let Some(ticket) = self.waypoint.start(&format!("{}/{}", id.0, id.1)) else {
+            return;
+        };
+        let client = self.client.clone();
+        let port = self.profile.envoy_admin_port;
+        let command = format!(
+            "istioctl proxy-config all deploy/{} -n {} -o json",
+            id.1, id.0
+        );
+        self.spawn_logged(
+            (command, false),
+            async move { k8s::fetch_waypoint(client, id, port).await },
+            |_| None,
+            move |result| AppEvent::Waypoint(ticket, result),
+        );
+    }
+
     pub(super) fn spawn_peer_auth_fetch(&mut self) {
         let ns = self.selected_workload.as_ref().map(|w| w.namespace.clone());
         let Some(ns) = ns else {
@@ -572,7 +592,8 @@ impl App {
         self.spawn_sync_fetch();
 
         // Slow, and it reads the whole namespace: only when asked for.
-        if self.analysis.open || self.analysis.due {
+        self.check_migration();
+        if (self.analysis.open && !self.analysis.migration) || self.analysis.due {
             self.spawn_analyze_fetch();
         }
 
@@ -585,8 +606,12 @@ impl App {
             self.spawn_inbound_fetch();
         }
 
-        if !matches!(self.detail_tab, LOGS_TAB | ACCESS_TAB) && !self.showing_inbound() {
+        let tab = !matches!(self.detail_tab, LOGS_TAB | ACCESS_TAB) && !self.showing_inbound();
+        if tab || self.simulating_ambient() {
             self.spawn_ztunnel_fetch();
+        }
+        if let Some(id) = self.waypoint_on_the_way() {
+            self.spawn_waypoint_fetch(id);
         }
 
         if self.detail_tab == ACCESS_TAB {

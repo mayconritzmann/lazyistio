@@ -1,15 +1,18 @@
 //! What istiod says about itself, the services and the proxies.
 
-use super::pods::pod_facts;
+use super::pods::{pod_facts, pods_anywhere, proxy_version_from_image};
 use super::proxy::http_get;
 use crate::app::RegistryReading;
 use crate::mesh::istiod::{Metrics, Reading, Replica};
+use crate::mesh::nodes::{Agent, NodeAgents, Nodes};
 use crate::mesh::registry::Registry;
 use crate::mesh::xds::{ProxyStatus, parse_syncz};
 use anyhow::{Context, Result, bail};
-use k8s_openapi::api::core::v1::Pod;
+use futures::StreamExt;
+use k8s_openapi::api::core::v1::{Node, Pod};
 use kube::Client;
 use kube::api::{Api, ListParams};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,12 +33,117 @@ pub async fn fetch_control_plane(client: Client, namespace: &str, port: u16) -> 
     let read = pods
         .into_iter()
         .map(|pod| read_replica(client.clone(), namespace, port, pod));
-    let mut replicas = futures::future::join_all(read).await;
+    let (mut replicas, ambient) = tokio::join!(
+        futures::future::join_all(read),
+        fetch_nodes(&client, namespace)
+    );
     replicas.sort_by(|a, b| a.name.cmp(&b.name));
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    Ok(Reading { at, replicas })
+    Ok(Reading {
+        at,
+        replicas,
+        ambient,
+    })
+}
+
+/// Of ztunnel; it cannot be changed.
+const ZTUNNEL_METRICS: u16 = 15020;
+
+/// Big clusters have a ztunnel on each of thousands of nodes.
+const AT_ONCE: usize = 16;
+
+/// The ztunnel and the istio-cni of each node.
+async fn fetch_nodes(client: &Client, near: &str) -> Option<Nodes> {
+    let every: Api<Node> = Api::all(client.clone());
+    let query = ListParams::default().match_any();
+    let (ztunnels, cnis, listed) = tokio::join!(
+        pods_anywhere(client, "app=ztunnel", near),
+        pods_anywhere(client, "k8s-app=istio-cni-node", near),
+        every.list_metadata(&query),
+    );
+    let ztunnels = ztunnels.ok().filter(|z| !z.is_empty())?;
+    let mut out: BTreeMap<String, NodeAgents> = BTreeMap::new();
+    let mut unlisted = None;
+    match listed {
+        Ok(list) => {
+            for name in list.items.into_iter().filter_map(|n| n.metadata.name) {
+                out.entry(name).or_default();
+            }
+        }
+        Err(e) => unlisted = Some(e.to_string()),
+    }
+    let ask: Vec<_> = ztunnels
+        .iter()
+        .map(|p| {
+            let ns = p.metadata.namespace.clone();
+            let name = p.metadata.name.clone().unwrap_or_default();
+            carried(client.clone(), ns.unwrap_or_else(|| near.into()), name)
+        })
+        .collect();
+    let answers: Vec<_> = futures::stream::iter(ask).buffered(AT_ONCE).collect().await;
+    for (pod, answer) in ztunnels.iter().zip(answers) {
+        let agent = agent_of(pod);
+        // One that is not ready is told already.
+        let pods = agent.ready.then_some(answer);
+        let node = out.entry(node_of(pod)).or_default();
+        // While one replaces another, the one that works counts.
+        if node.ztunnel.as_ref().is_none_or(|known| !known.ready) {
+            (node.ztunnel, node.pods) = (Some(agent), pods);
+        }
+    }
+    for pod in cnis.iter().flatten() {
+        let agent = agent_of(pod);
+        let node = out.entry(node_of(pod)).or_default();
+        if node.cni.as_ref().is_none_or(|known| !known.ready) {
+            node.cni = Some(agent);
+        }
+    }
+    // One that is not scheduled has no node.
+    let nodes = out.into_iter().filter(|(name, _)| !name.is_empty());
+    let nodes = nodes.map(|(node, agents)| NodeAgents { node, ..agents });
+    Some(Nodes {
+        nodes: nodes.collect(),
+        unlisted,
+    })
+}
+
+/// Pods whose traffic a ztunnel carries, and the ones it is waiting for.
+async fn carried(client: Client, ns: String, name: String) -> Result<(u32, u32), String> {
+    let get = http_get(client, &ns, &name, ZTUNNEL_METRICS, "/metrics");
+    match tokio::time::timeout(Duration::from_secs(10), get).await {
+        Ok(Ok(body)) => {
+            let m = Metrics::parse(&String::from_utf8_lossy(&body));
+            let count = |state: &str| m.sum(&format!("workload_manager_{state}_proxy_count"));
+            Ok((count("active") as u32, count("pending") as u32))
+        }
+        Ok(Err(e)) => Err(format!("{e:#}")),
+        Err(_) => Err("no answer in 10s".to_string()),
+    }
+}
+
+fn node_of(pod: &Pod) -> String {
+    let node = pod.spec.as_ref().and_then(|s| s.node_name.clone());
+    node.unwrap_or_default()
+}
+
+fn agent_of(pod: &Pod) -> Agent {
+    let containers = pod
+        .status
+        .iter()
+        .flat_map(|s| &s.container_statuses)
+        .flatten();
+    let image = pod
+        .spec
+        .as_ref()
+        .and_then(|s| s.containers.first()?.image.clone());
+    Agent {
+        pod: pod.metadata.name.clone().unwrap_or_default(),
+        restarts: containers.map(|c| c.restart_count).sum(),
+        version: proxy_version_from_image(image.as_deref()),
+        ready: pod_facts(pod.clone()).is_some_and(|f| f.ready),
+    }
 }
 
 async fn read_replica(client: Client, namespace: &str, port: u16, pod: Pod) -> Replica {

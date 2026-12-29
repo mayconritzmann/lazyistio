@@ -2,15 +2,15 @@
 
 use super::ambient::gather_ambient;
 use super::pods::{WorkloadInfo, pod_facts, pods_anywhere, proxy_container_image};
-use super::proxy::{fetch_route_dump, fetch_waypoint_routes};
+use super::proxy::{fetch_config_dump, fetch_route_dump, fetch_waypoint_routes};
 use super::resources::{GATEWAY_API, get_in_group, get_networking, list_kind, to_map};
 use crate::mesh::ambient;
-use crate::mesh::envoy::Source;
+use crate::mesh::envoy::{EnvoyView, Source};
 use crate::mesh::gateway;
 use crate::mesh::inbound::{
     self, ByAmbient, EastWest, Entry, GatewayEntry, GatewayRoutes, Inbound,
 };
-use anyhow::Result;
+use anyhow::{Context, Result, anyhow};
 use k8s_openapi::api::core::v1::{Pod, Service};
 use kube::Client;
 use kube::api::{Api, ListParams};
@@ -306,20 +306,7 @@ async fn read_first(
     admin_port: u16,
     waypoint: bool,
 ) -> Result<(inbound::Ref, Vec<crate::mesh::envoy::RouteRow>), String> {
-    let pod = pods
-        .into_iter()
-        .filter(|p| {
-            p.spec
-                .as_ref()
-                .is_some_and(|s| proxy_container_image(s).is_some())
-        })
-        .filter_map(|p| {
-            let ns = p.metadata.namespace.clone().unwrap_or_default();
-            Some((ns, pod_facts(p)?))
-        })
-        .find(|(_, p)| p.ready)
-        .map(|(ns, p)| (ns, p.name))
-        .ok_or_else(|| format!("no ready pod with {labels}"))?;
+    let pod = first_ready(pods, labels)?;
     let dump = async {
         let client = client.clone();
         if waypoint {
@@ -336,4 +323,38 @@ async fn read_first(
     };
     let rows = crate::mesh::envoy::route_rows(&dump);
     Ok((pod, rows))
+}
+
+/// All that the Envoy of a waypoint has, and which of its pods that is.
+pub async fn fetch_waypoint(
+    client: Client,
+    (ns, name): inbound::Ref,
+    admin_port: u16,
+) -> Result<(inbound::Ref, EnvoyView)> {
+    let labels = format!("gateway.networking.k8s.io/gateway-name={name}");
+    let pods = pods_anywhere(&client, &labels, &ns).await;
+    let mut pods = pods.map_err(|e| anyhow!(e))?;
+    pods.retain(|p| p.metadata.namespace.as_ref() == Some(&ns));
+    let pod = first_ready(pods, &labels).map_err(|e| anyhow!(e))?;
+    let dump = fetch_config_dump(client, &pod.0, &pod.1, admin_port);
+    let dump = tokio::time::timeout(Duration::from_secs(30), dump)
+        .await
+        .with_context(|| format!("Envoy on {} did not respond within 30s", pod.1))??;
+    Ok((pod, EnvoyView::new(&dump)))
+}
+
+fn first_ready(pods: Vec<Pod>, labels: &str) -> Result<inbound::Ref, String> {
+    pods.into_iter()
+        .filter(|p| {
+            p.spec
+                .as_ref()
+                .is_some_and(|s| proxy_container_image(s).is_some())
+        })
+        .filter_map(|p| {
+            let ns = p.metadata.namespace.clone().unwrap_or_default();
+            Some((ns, pod_facts(p)?))
+        })
+        .find(|(_, p)| p.ready)
+        .map(|(ns, p)| (ns, p.name))
+        .ok_or_else(|| format!("no ready pod with {labels}"))
 }

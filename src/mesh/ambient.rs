@@ -712,6 +712,13 @@ fn lets_others_in(direct: &Applied, waypoints: &BTreeSet<Ref>) -> bool {
     })
 }
 
+/// Whether some rule says something that ztunnel does not read.
+pub fn reads_http(p: &AuthzPolicy) -> bool {
+    let deny = p.action() == "DENY";
+    let whole = |rule| matches!(read(rule, deny, Some(true)), Ok((_, None)));
+    !objects(p.spec.get("rules")).into_iter().all(whole)
+}
+
 /// What a policy is attached to: `(kind, name)`.
 fn target_refs(p: &AuthzPolicy) -> Vec<(&str, &str)> {
     let old = p.spec.get("targetRef").and_then(Value::as_object);

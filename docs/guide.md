@@ -60,7 +60,8 @@ or `xsel` on X11. Over SSH, or without any of them, the text goes to the termina
 | `:where reviews`            | clusters where a service runs                 |
 | `:explain UH`               | what a code of the Envoy log means            |
 | `:analyze`                  | what `istioctl analyze` finds in the namespace |
-| `:istiod`                   | health of the control plane                   |
+| `:migrate`                  | what the namespace has to change to go to ambient mode |
+| `:istiod`                   | health of the control plane, and of ztunnel on each node |
 | `:config`                   | settings for the current cluster              |
 | `:commands` `:refresh` `:q` | command log, refresh, quit                  |
 
@@ -84,8 +85,10 @@ to the best match. An empty `:` lists everything.
   did not happen. Pods on the network of the node cannot be enrolled, and show
   `host network`.
 - **Istio resources** — Istio CRDs in the namespace with one-line summaries,
-  routing first (VirtualService, DestinationRule, Gateway, ServiceEntry,
-  AuthorizationPolicy, PeerAuthentication, Sidecar, EnvoyFilter). The first
+  routing first (HTTPRoute, GRPCRoute, VirtualService, DestinationRule, the
+  Gateways of Istio and of the Gateway API, ServiceEntry, AuthorizationPolicy,
+  PeerAuthentication, RequestAuthentication, Sidecar, Telemetry, WasmPlugin,
+  EnvoyFilter). The first
   row counts each kind; `t` shows one at a time.
 
 - **Command log** — what the app asked the cluster, how long it took and
@@ -175,6 +178,14 @@ and the ones attached to something without a waypoint. It also warns when:
 - a waypoint is asked for and not in use: it does not exist, has no address, or
   does not admit the namespace.
 
+## Other tabs in ambient mode
+
+A pod in ambient mode has no Envoy, so these tabs show what the ztunnel of its
+node knows: the services, their waypoints and endpoints, the policies it received,
+the certificate of the pod, and the connections in its log. In the simulation,
+**Path** shows each hop, ztunnel → waypoint → ztunnel → pod, and where the
+request stops. A pod of a waypoint is an Envoy, and its tabs are those of one.
+
 ## istiod (`:istiod`, or `Enter` on the Cluster panel)
 
 Health of the control plane, from the metrics each istiod pod exposes on port
@@ -187,6 +198,10 @@ mistaken for current ones.
 - Delivery: `push p99`, the time in which 99% of the pushes got from a change to
   the proxies (`pilot_proxy_convergence_time`), and p50; rejected updates and by
   which pod, push errors, size of the configuration.
+- Ambient data plane, when there is a ztunnel: nodes where ztunnel or istio-cni is
+  missing, not ready or restarted, pods that ztunnel is still waiting for, and its
+  versions. A node without any of the two can only be told with permission to list
+  nodes.
 - Activity: pushes by type, what triggered them, what istiod received.
 - Configuration conflicts istiod had to resolve, and resources its webhook
   rejected.
@@ -309,6 +324,22 @@ on, in Istio's default text format or JSON.
 
 With a resource open, `↑`/`↓` in the Resources panel switch to the next one.
 `Esc` goes back to the workload.
+
+## Leaving sidecars for ambient mode (`:migrate`)
+
+What the open namespace has to change first, from its resources, pods and labels.
+Nothing is changed. `Enter` opens the resource.
+
+| Code | Meaning |
+| --- | --- |
+| `ATTACH` | HTTP policies, tokens or plugins: they need `targetRefs`, to be enforced by a waypoint |
+| `WAYPOINT` | it only works with a waypoint, or changes with one |
+| `UNSUPPORTED` | nothing in ambient mode does it, such as an `EnvoyFilter` |
+| `IGNORED` | it has no effect in ambient mode |
+| `ENROLL` | labels and pods |
+
+It covers one namespace: run it in the root namespace too. Resources elsewhere that
+apply here, such as a DestinationRule of a client, are not read.
 
 ## Settings (`:config`)
 

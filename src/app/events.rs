@@ -63,6 +63,8 @@ pub enum AppEvent {
         anyhow::Result<(Vec<serde_json::Value>, Option<String>)>,
     ),
     Ztunnel(Ticket, anyhow::Result<ztunnel::View>),
+    /// The pod of a waypoint, and what its Envoy has.
+    Waypoint(Ticket, anyhow::Result<(Ref, EnvoyView)>),
     /// What enforces policies on a pod in ambient mode.
     Ambient(Ticket, anyhow::Result<ambient::Evidence>),
     /// What the simulated request meets, matched by `id`.
@@ -345,7 +347,14 @@ impl App {
                 self.sync.receive(ticket, result);
             }
             AppEvent::Ztunnel(ticket, result) => {
-                self.ztunnel.receive(ticket, result);
+                if self.ztunnel.receive(ticket, result) && self.simulating_ambient() {
+                    self.resolve_simulation();
+                }
+            }
+            AppEvent::Waypoint(ticket, result) => {
+                if self.waypoint.receive(ticket, result) && self.simulating_ambient() {
+                    self.resolve_simulation();
+                }
             }
             AppEvent::Ambient(ticket, result) => {
                 self.ambient.receive(ticket, result);

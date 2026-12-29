@@ -34,6 +34,7 @@ impl App {
         self.access_cursor = 0;
         self.ambient.clear();
         self.ztunnel.clear();
+        self.waypoint.clear();
         self.filters.access.clear();
         self.detail_scroll = 0;
         self.focus = Focus::Detail;

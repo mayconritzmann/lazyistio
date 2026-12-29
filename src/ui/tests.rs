@@ -2145,6 +2145,7 @@ async fn screens_of_istiod(#[values((80, 24), (120, 36), (180, 50))] (w, h): (u1
             replica("istiod-7d4b9c6f8-k2x9p", Ok(text)),
             replica("istiod-7d4b9c6f8-w8r4z", Err("no answer in 10s")),
         ],
+        ambient: None,
     };
     app.apply(AppEvent::ControlPlane(Ok(reading(1_800_000_000, CALM))));
     let screen = draw(&mut app, w, h);
@@ -2206,6 +2207,7 @@ async fn istiod_is_read_only_when_asked() {
     app.apply(AppEvent::ControlPlane(Ok(Reading {
         at: 0,
         replicas: vec![replica("istiod-1", Ok(CALM))],
+        ambient: None,
     })));
     press(&mut app, "r");
     assert_eq!(read(&app), 2);
@@ -3365,6 +3367,7 @@ async fn help_has_every_key_of_the_bottom_line() {
         ":istiod\n",
         ":config\n",
         ":analyze\n",
+        ":migrate\n",
     ] {
         press(&mut app, command);
         check(&mut app);
@@ -4277,4 +4280,146 @@ async fn access_of_a_waypoint_is_by_what_it_serves(
     let screen = draw(&mut app, w, h);
     row(&screen, "To ServiceEntry outside");
     assert!(row(&screen, "guest").contains('✗'), "{screen}");
+}
+
+/// reviews in ambient mode calls a service, with or without a waypoint.
+fn ambient_simulation(waypoint: bool, url: &str) -> App {
+    let mut app = ambient_app_with_ztunnel();
+    let view = app.ztunnel.value_mut().unwrap();
+    let service = &mut view.services[0];
+    service.hostname = "reviews.default.svc.cluster.local".into();
+    if !waypoint {
+        service.waypoint = None;
+    }
+    let name = "inbound-vip|9080|http|reviews.default.svc.cluster.local";
+    let routes =
+        json!([{"name": "default.split.0", "match": {"prefix": "/"}, "route": {"cluster": name}}]);
+    let dump = json!({"configs": [
+        {"static_route_configs": [{"route_config": {"name": name, "virtual_hosts": [
+            {"name": "inbound|http|9080", "domains": ["*"], "routes": routes}]}}]},
+        {"dynamic_endpoint_configs": [{"endpoint_config": {"cluster_name": name, "endpoints": [{"lb_endpoints": [
+            {"health_status": "HEALTHY", "endpoint": {"address": {"envoy_internal_address": {
+                "server_listener_name": "connect_originate", "endpoint_id": "10.0.0.1:9080"}}}}]}]}}]}]});
+    let pod = ("default".to_string(), "waypoint-1".to_string());
+    app.waypoint = Loaded::ready("default/waypoint", (pod, envoy::EnvoyView::new(&dump)));
+    press(
+        &mut app,
+        &format!(":simulate\n{}{url}\n", "\x08".repeat(90)),
+    );
+    app
+}
+
+#[rstest]
+#[tokio::test]
+async fn simulation_from_an_ambient_pod_shows_each_hop(
+    #[values((80, 24), (120, 36), (180, 50))] (w, h): (u16, u16),
+) {
+    let id = ("default".to_string(), "reviews".to_string());
+    let evidence = |app: &App, policy: Value| {
+        let mut pod = app.selected_workload.clone().unwrap();
+        pod.ip = "10.0.0.1".into();
+        SimulationEvidence {
+            pods: [(id.clone(), Ok(vec![pod]))].into(),
+            policies: [(
+                "default".into(),
+                Ok((vec![AuthzPolicy::from_manifest(&policy)], None)),
+            )]
+            .into(),
+            peer_auth: [("default".into(), (vec![], None))].into(),
+            ztunnels: [("node-1".into(), Some("1.29.4".into()))].into(),
+            ..Default::default()
+        }
+    };
+    let deny = |attached: bool| {
+        let mut spec = json!({"action": "DENY", "rules": [{"from": [{"source": {"namespaces": ["default"]}}]}]});
+        if attached {
+            spec["targetRefs"] = json!([{"kind": "Service", "name": "reviews"}]);
+        }
+        json!({"metadata": {"namespace": "default", "name": "no"}, "spec": spec})
+    };
+    // Stopped by the waypoint, and then by the ztunnel of the pod.
+    let mut app = ambient_simulation(true, "GET reviews:9080/x");
+    let found = evidence(&app, deny(true));
+    app.apply(AppEvent::Simulated {
+        id: app.request_id(),
+        evidence: found,
+    });
+    let screen = draw(&mut app, w, h);
+    row(&screen, "403: reviews :9080 denies the request.");
+    row(&screen, "✗ waypoint  default/waypoint: refuses");
+    let found = evidence(&app, deny(false));
+    app.apply(AppEvent::Simulated {
+        id: app.request_id(),
+        evidence: found,
+    });
+    let screen = draw(&mut app, w, h);
+    row(&screen, "The connection is refused by");
+    row(&screen, "✓ waypoint  default/waypoint: lets it");
+    row(&screen, "✗ ztunnel   of the destination: refus");
+
+    let mut app = ambient_simulation(false, "GET reviews:9080/x");
+    let found = evidence(&app, deny(true));
+    app.apply(AppEvent::Simulated {
+        id: app.request_id(),
+        evidence: found,
+    });
+    let screen = draw(&mut app, w, h);
+    row(&screen, "The request reaches reviews :9080.");
+    row(&screen, "✓ ztunnel   of this node");
+
+    let mut app = ambient_simulation(true, "GET nowhere.example.com/x");
+    row(
+        &draw(&mut app, w, h),
+        "ztunnel does not know nowhere.example.com",
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn migration_to_ambient_tells_what_to_change(
+    #[values((80, 24), (120, 36), (180, 50))] (w, h): (u16, u16),
+) {
+    let mut app = app();
+    app.resources_ns = Some("default".into());
+    app.resources_loaded = false;
+    press(&mut app, ":migrate\n");
+    row(&draw(&mut app, w, h), "reading the resources");
+    app.resources_loaded = true;
+    app.fetch_what_shows();
+    let screen = draw(&mut app, w, h);
+    row(&screen, "To ambient mode");
+    row(&screen, "WAYPOINT");
+    // Nothing to do with the messages of istioctl.
+    assert!(!screen.contains("IST0"));
+    press(&mut app, "/VirtualService");
+    press(&mut app, "\n");
+    row(&draw(&mut app, w, h), "VS reviews");
+    press(&mut app, "\n");
+    assert!(app.selected_resource.is_some() && !app.analysis.open);
+    press(&mut app, "\x1b");
+    assert!(app.analysis.open && app.analysis.migration);
+}
+
+#[rstest]
+#[tokio::test]
+async fn istiod_view_tells_the_nodes_of_ambient_mode(
+    #[values((80, 24), (120, 36), (180, 50))] (w, h): (u16, u16),
+) {
+    use crate::mesh::nodes::{NodeAgents, Nodes};
+    let mut app = app();
+    press(&mut app, ":istiod\n");
+    app.apply(AppEvent::ControlPlane(Ok(Reading {
+        at: 0,
+        replicas: vec![],
+        ambient: Some(Nodes {
+            nodes: vec![NodeAgents {
+                node: "node-1".into(),
+                ..Default::default()
+            }],
+            unlisted: None,
+        }),
+    })));
+    let screen = draw(&mut app, w, h);
+    row(&screen, "Ambient data plane");
+    row(&screen, "▲ node-1: no ztunnel runs here");
 }

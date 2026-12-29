@@ -726,6 +726,7 @@ async fn simulation_asks_only_for_the_pods_of_the_service() {
         gateway,
         "istio-system".into(),
         "istio-system".into(),
+        vec![],
     )
     .await;
     let relay = found.pods[&of("relay")].as_ref().unwrap();
