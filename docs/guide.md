@@ -82,8 +82,8 @@ to the best match. An empty `:` lists everything.
   (ambient namespaces are exempt). Ambient is told pod by pod, from the
   annotation istio-cni leaves once traffic goes through ztunnel: `ambient`,
   `ambient pending`, or `NOT ENROLLED` in red when the labels ask for it and it
-  did not happen. Pods on the network of the node cannot be enrolled, and show
-  `host network`.
+  did not happen. One without a network yet is `starting`. Pods on the
+  network of the node cannot be enrolled, and show `host network`.
 - **Istio resources** — Istio CRDs in the namespace with one-line summaries,
   routing first (HTTPRoute, GRPCRoute, VirtualService, DestinationRule, the
   Gateways of Istio and of the Gateway API, ServiceEntry, AuthorizationPolicy,
@@ -201,7 +201,7 @@ mistaken for current ones.
 - Ambient data plane, when there is a ztunnel: nodes where ztunnel or istio-cni is
   missing, not ready or restarted, pods that ztunnel is still waiting for, and its
   versions. A node without any of the two can only be told with permission to list
-  nodes.
+  nodes, and a missing istio-cni with permission to list pods where it runs.
 - Activity: pushes by type, what triggered them, what istiod received.
 - Configuration conflicts istiod had to resolve, and resources its webhook
   rejected.
@@ -337,6 +337,9 @@ Nothing is changed. `Enter` opens the resource.
 | `UNSUPPORTED` | nothing in ambient mode does it, such as an `EnvoyFilter` |
 | `IGNORED` | it has no effect in ambient mode |
 | `ENROLL` | labels and pods |
+
+Policies, plugins and filters whose selector picks only pods of gateways are left
+out: gateways keep their Envoy.
 
 It covers one namespace: run it in the root namespace too. Resources elsewhere that
 apply here, such as a DestinationRule of a client, are not read.

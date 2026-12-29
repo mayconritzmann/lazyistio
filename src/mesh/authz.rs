@@ -46,6 +46,12 @@ impl AuthzPolicy {
             .unwrap_or("ALLOW")
     }
 
+    /// Whether Envoy only logs what it would do. A CUSTOM one asks its external
+    /// authorizer even in a dry run.
+    pub(super) fn only_logs(&self) -> bool {
+        self.action() == "AUDIT" || (self.dry_run && self.action() != "CUSTOM")
+    }
+
     /// Attached to a gateway or waypoint.
     pub(super) fn is_attached(&self) -> bool {
         self.spec.contains_key("targetRef") || self.spec.contains_key("targetRefs")
@@ -137,12 +143,12 @@ pub(super) fn access_by(policies: &[&AuthzPolicy], source: &Peer) -> Access {
         let id = format!("{}/{}", p.namespace, p.name);
         out.policies.push((p.action().to_string(), id.clone()));
         let list = match p.action() {
+            _ if p.only_logs() => continue,
             "ALLOW" => {
                 has_allow = true;
                 &mut out.allows
             }
             "DENY" => &mut out.denies,
-            "AUDIT" => continue,
             _ => {
                 has_custom = true;
                 continue;
@@ -329,7 +335,9 @@ pub fn decide(
     if !target.in_mesh {
         return Decision::NotEnforced;
     }
-    let covering = policies.iter().filter(|p| p.covers(target, root));
+    let covering = policies
+        .iter()
+        .filter(|p| p.covers(target, root) && !p.only_logs());
     decide_by(covering.map(Enforced::whole), source, call)
 }
 
@@ -540,6 +548,31 @@ mod tests {
         AuthzPolicy::from_manifest(&json!({
             "metadata": {"namespace": ns, "name": "p"}, "spec": spec,
         }))
+    }
+
+    #[test]
+    fn a_dry_run_decides_nothing() {
+        for action in ["DENY", "ALLOW"] {
+            let mut dry = policy("default", json!({"action": action, "rules": [{}]}));
+            if action == "ALLOW" {
+                // Enforced, it would leave everyone out.
+                dry.spec.remove("rules");
+            }
+            assert!(matches!(decision(&[dry.clone()], &[]), Decision::Denied(_)));
+            dry.dry_run = true;
+            assert_eq!(decision(&[dry.clone()], &[]), Decision::Allowed(None));
+            let (a, b) = (peer("default", "a", "a"), peer("default", "b", "b"));
+            let found = access(&[dry], &a, &b, "istio-system");
+            assert_eq!(found.verdict, Verdict::Allowed);
+        }
+    }
+
+    /// Envoy asks the external authorizer all the same.
+    #[test]
+    fn a_dry_run_of_custom_still_asks() {
+        let mut custom = policy("default", json!({"action": "CUSTOM", "rules": [{}]}));
+        custom.dry_run = true;
+        assert!(matches!(decision(&[custom], &[]), Decision::Depends(_)));
     }
 
     /// `GET /ratings/1` from productpage to port 9080 of ratings.

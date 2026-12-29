@@ -29,6 +29,8 @@ pub struct Nodes {
     /// Why the nodes of the cluster could not be listed: one without any of the
     /// two cannot be told then.
     pub unlisted: Option<String>,
+    /// Why no istio-cni was found, when some may be out of sight.
+    pub cni_unread: Option<String>,
 }
 
 /// `(level, text)`: the problems, and then the summary.
@@ -63,7 +65,9 @@ pub fn checks(all: &Nodes) -> Vec<(Level, String)> {
             &n.ztunnel,
             "its pods in ambient mode have no traffic",
         );
-        agent("istio-cni", &n.cni, "new pods do not get into ambient mode");
+        if n.cni.is_some() || all.cni_unread.is_none() {
+            agent("istio-cni", &n.cni, "new pods do not get into ambient mode");
+        }
         match &n.pods {
             Some(Ok((_, pending))) if *pending > 0 => out.push((
                 Level::Warning,
@@ -80,6 +84,12 @@ pub fn checks(all: &Nodes) -> Vec<(Level, String)> {
         out.push((
             Level::Info,
             format!("a node without them is not told: unable to list nodes: {why}"),
+        ));
+    }
+    if let Some(why) = &all.cni_unread {
+        out.push((
+            Level::Info,
+            format!("whether istio-cni runs is not told: {why}"),
         ));
     }
     let versions: BTreeSet<&str> = (all.nodes.iter())
@@ -136,10 +146,29 @@ mod tests {
         };
         let found = checks(&Nodes {
             nodes: vec![node],
-            unlisted: None,
+            ..Nodes::default()
         });
         assert_eq!(found[0], (Level::Warning, "a: z-a restarted 1 time".into()));
         assert_eq!(found[2].0, Level::Ok);
+    }
+
+    #[test]
+    fn an_istio_cni_out_of_sight_is_not_missing() {
+        let node = NodeAgents {
+            node: "a".into(),
+            ztunnel: agent("z-a", true, 0),
+            cni: None,
+            pods: Some(Ok((5, 0))),
+        };
+        let found = checks(&Nodes {
+            nodes: vec![node],
+            cni_unread: Some("forbidden".into()),
+            ..Nodes::default()
+        });
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].0, Level::Info);
+        assert!(found[0].1.contains("istio-cni") && found[0].1.contains("forbidden"));
+        assert_eq!(found[1].0, Level::Ok);
     }
 
     #[test]
@@ -152,7 +181,7 @@ mod tests {
         };
         let mut all = Nodes {
             nodes: vec![good.clone()],
-            unlisted: None,
+            ..Nodes::default()
         };
         let found = checks(&all);
         assert_eq!(

@@ -163,12 +163,18 @@ impl App {
             let info = self.namespaces.iter().find(|n| n.name == ns);
             let pods = self.ns_workloads();
             let on_host = pods.iter().filter(|w| w.enrolment.host_network);
+            let sidecars = pods.iter().filter(|w| w.has_sidecar && !w.is_gateway);
+            // A waypoint takes only what is attached to it.
+            let gateways = pods.iter().filter(|w| w.is_gateway && !w.is_waypoint());
+            let apps = pods.iter().filter(|w| !w.is_gateway);
             Place {
                 namespace: ns.to_string(),
                 injected: info.is_some_and(|n| is_injected(&n.injection)),
                 ambient: info.is_some_and(|n| n.ambient),
-                with_sidecar: pods.iter().filter(|w| w.has_sidecar).count(),
+                with_sidecar: sidecars.count(),
                 host_network: on_host.map(|w| w.name.clone()).collect(),
+                gateways: gateways.map(|w| w.labels.clone()).collect(),
+                apps: apps.map(|w| w.labels.clone()).collect(),
             }
         });
         self.analysis.findings = place

@@ -13,6 +13,7 @@ use crate::mesh::mtls::{self, Mode, Outbound};
 use crate::mesh::sidecar::{self, Egress};
 use crate::mesh::simulate::{self, Outcome, Proxy, Request, Resolution};
 use crate::mesh::{diagnose, envoy, ztunnel};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 pub struct Simulation {
@@ -397,18 +398,30 @@ impl App {
     fn called_service(&self, request: &Request) -> Option<&ztunnel::Service> {
         let home = &self.selected_workload.as_ref()?.namespace;
         let all = &self.ztunnel.value()?.services;
-        // An exact name comes before a wildcard.
-        let mut found = all.iter().filter(|s| {
+        let found = all.iter().filter(|s| {
             s.hostname == request.host || sidecar::is_same_host(&request.host, &s.hostname, home)
         });
-        let first = found.next()?;
-        Some(found.fold(first, |best, s| {
-            if best.hostname.starts_with('*') {
-                s
+        // An exact name comes before a wildcard, and a longer one before others.
+        found.min_by_key(|s| {
+            let wildcard = s.hostname.starts_with('*');
+            Reverse(if wildcard {
+                s.hostname.len()
             } else {
-                best
-            }
-        }))
+                usize::MAX
+            })
+        })
+    }
+
+    /// The address of the waypoint in the way of the simulation, when it cannot
+    /// be told whose it is.
+    pub fn unnamed_waypoint(&self) -> Option<&str> {
+        let s = self
+            .simulation
+            .as_ref()
+            .filter(|_| self.simulating_ambient())?;
+        let service = self.called_service(&s.request)?;
+        let unnamed = service.waypoint_ref().is_none();
+        service.waypoint.as_deref().filter(|_| unnamed)
     }
 
     /// The waypoint whose routes the simulation needs.
@@ -417,9 +430,7 @@ impl App {
             .simulation
             .as_ref()
             .filter(|_| self.simulating_ambient())?;
-        let id = self.called_service(&s.request)?.waypoint.as_ref()?;
-        let (ns, name) = id.split_once('/')?;
-        Some((ns.to_string(), name.to_string()))
+        self.called_service(&s.request)?.waypoint_ref()
     }
 
     /// Follow a request through the ztunnel of the open workload, and through
@@ -451,6 +462,9 @@ impl App {
             resolution = simulate::resolve_outbound(view, request, home);
             way.endpoints = view.endpoints.clone();
             way.waypoint = Some((id, pod.clone()));
+        } else if service.waypoint.is_some() {
+            // Going around it would tell something else.
+            return None;
         } else {
             let cluster = format!("outbound|{port}||{}", service.hostname);
             way.endpoints = service

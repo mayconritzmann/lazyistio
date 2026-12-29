@@ -37,6 +37,7 @@ Pods of the namespace, updated live, and whether each proxy has the latest confi
 - ✗ NO SIDECAR | the namespace is injected, but this pod is not
 - ambient | in the mesh through the ztunnel of its node, without a sidecar
 - ▲ ambient pending | on its way to be ambient
+- ○ starting | its labels ask for ambient, and it has no network yet
 - ✗ NOT ENROLLED | its labels ask for ambient, but its traffic does not go through ztunnel
 - host network | its labels ask for ambient, which does not cover pods on the network of the node
 - ○ sync ? | istiod did not report on this pod

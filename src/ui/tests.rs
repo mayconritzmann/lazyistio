@@ -4376,6 +4376,88 @@ async fn simulation_from_an_ambient_pod_shows_each_hop(
     );
 }
 
+#[tokio::test]
+async fn simulation_from_an_ambient_pod_waits_for_ztunnel_and_not_for_envoy() {
+    let mut app = ambient_simulation(true, "GET reviews:9080/x");
+    app.envoy_err = Some("no Envoy: this pod is in ambient mode".into());
+    app.simulation.as_mut().unwrap().route = None;
+    app.waypoint = Loaded::default();
+    let screen = draw(&mut app, 180, 50);
+    row(&screen, "reading its ztunnel, and the waypoint");
+    assert!(!screen.contains("Envoy configuration"), "{screen}");
+    app.waypoint = Loaded::with("default/waypoint", State::Failed("no pod is ready".into()));
+    row(&draw(&mut app, 180, 50), "✗ no pod is ready");
+}
+
+#[tokio::test]
+async fn simulation_tells_a_waypoint_it_cannot_name() {
+    let mut app = ambient_simulation(true, "GET reviews:9080/x");
+    app.ztunnel.value_mut().unwrap().services[0].waypoint = Some("10.96.160.35".into());
+    press(&mut app, "\x1b");
+    press(
+        &mut app,
+        &format!(":simulate\n{}GET reviews:9080/x\n", "\x08".repeat(90)),
+    );
+    assert!(app.simulation.as_ref().unwrap().route.is_none());
+    let screen = draw(&mut app, 180, 50);
+    row(&screen, "✗ its waypoint is 10.96.160.35");
+}
+
+#[tokio::test]
+async fn simulation_takes_the_closest_wildcard() {
+    let mut app = ambient_simulation(false, "GET reviews:9080/x");
+    let view = app.ztunnel.value_mut().unwrap();
+    let like = view.services[0].clone();
+    let service = |name: &str, hostname: &str| crate::mesh::ztunnel::Service {
+        name: name.into(),
+        hostname: hostname.into(),
+        ..like.clone()
+    };
+    view.services = vec![
+        service("a", "*.example.com"),
+        service("b", "*.api.example.com"),
+        service("c", "*.com"),
+        service("d", "exact.api.example.com"),
+        service("e", "*.api.example.com"),
+    ];
+    for (host, expected) in [("v1.api.example.com", "b"), ("exact.api.example.com", "d")] {
+        press(
+            &mut app,
+            &format!(":simulate\n{}GET {host}:9080/x\n", "\x08".repeat(90)),
+        );
+        let route = app.simulation.as_ref().unwrap().route.as_ref().unwrap();
+        let called = route.ambient.as_ref().unwrap().service.as_ref().unwrap();
+        assert_eq!(called.1, expected);
+    }
+}
+
+#[tokio::test]
+async fn migration_does_not_take_gateways_for_sidecars() {
+    let mut app = app();
+    app.resources_ns = Some("default".into());
+    app.resources_loaded = true;
+    app.resources.clear();
+    app.workloads.truncate(1);
+    app.workloads[0].is_gateway = true;
+    press(&mut app, ":migrate\n");
+    assert_eq!(app.analysis.findings.as_deref(), Some(&[][..]));
+    // It keeps what is about it.
+    let labels = json!(app.workloads[0].labels);
+    app.resources = vec![IstioResource::from_manifest(json!({
+        "apiVersion": "security.istio.io/v1", "kind": "RequestAuthentication",
+        "metadata": {"namespace": "default", "name": "jwt"},
+        "spec": {"selector": {"matchLabels": labels}}}))];
+    app.fetch_what_shows();
+    assert_eq!(app.analysis.findings.as_deref(), Some(&[][..]));
+    // A waypoint takes only what is attached to it.
+    let managed = "gateway.istio.io/managed".to_string();
+    app.workloads[0]
+        .labels
+        .insert(managed, "istio.io-mesh-controller".into());
+    app.fetch_what_shows();
+    assert_eq!(app.analysis.findings.as_ref().unwrap().len(), 1);
+}
+
 #[rstest]
 #[tokio::test]
 async fn migration_to_ambient_tells_what_to_change(
@@ -4418,7 +4500,7 @@ async fn istiod_view_tells_the_nodes_of_ambient_mode(
                 node: "node-1".into(),
                 ..Default::default()
             }],
-            unlisted: None,
+            ..Nodes::default()
         }),
     })));
     let screen = draw(&mut app, w, h);

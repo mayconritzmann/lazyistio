@@ -83,15 +83,15 @@ pub(super) fn callers_of(policies: &[&AuthzPolicy], enforced: bool, identity: bo
     for p in policies {
         let id = format!("{}/{}", p.namespace, p.name);
         let effect = match p.action() {
+            _ if p.only_logs() => {
+                out.audit.push(id);
+                continue;
+            }
             "ALLOW" => {
                 out.allow.push(id.clone());
                 Effect::Allow
             }
             "DENY" => Effect::Deny,
-            "AUDIT" => {
-                out.audit.push(id);
-                continue;
-            }
             _ => Effect::Ask,
         };
         for (i, rule) in objects(p.spec.get("rules")).into_iter().enumerate() {
@@ -513,6 +513,17 @@ mod tests {
         let rows = report(&[policy("p", spec)], false).rows;
         assert_eq!(rows[0].blocked, Some(Blocked::NoIdentity));
         assert_eq!(rows[1].blocked, None);
+    }
+
+    #[test]
+    fn a_dry_run_only_logs() {
+        let web = json!({"rules": [{"from": [{"source": {"principals": ["cluster.local/ns/web/sa/front"]}}]}]});
+        let mut deny = policy("dry", json!({"action": "DENY", "rules": [{}]}));
+        deny.dry_run = true;
+        let r = report(&[policy("p", web), deny], true);
+        assert_eq!(r.audit, ["shop/dry"]);
+        assert_eq!(r.rows[0].effect, Effect::Allow);
+        assert_eq!(r.rows[0].blocked, None);
     }
 
     #[test]

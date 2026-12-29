@@ -30,6 +30,9 @@ pub(super) fn access_view(app: &App, max: usize) -> TableView {
                 "  not enrolled in ambient, though its labels ask for it: policies are not \
                  enforced, and anyone who reaches this pod can call it"
             }
+            DataPlane::Starting => {
+                "  it has no network yet: istio-cni enrolls it in ambient when it gets one"
+            }
             DataPlane::HostNetwork => {
                 "  on the network of its node, which ambient does not cover: policies are not \
                  enforced"

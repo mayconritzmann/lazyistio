@@ -38,6 +38,8 @@ pub struct Enrolment {
     pub host_network: bool,
     /// It ran to its end: it takes no traffic.
     pub finished: bool,
+    /// It waits for a node, or for its network.
+    pub starting: bool,
     pub node: String,
 }
 
@@ -49,6 +51,8 @@ pub enum DataPlane {
     Ambient,
     /// On its way to be ambient.
     Pending,
+    /// Asked to be ambient, and it has no network yet.
+    Starting,
     /// Asked to be ambient, and it is not.
     NotEnrolled,
     /// Asked to be ambient, which pods on the network of the node cannot be.
@@ -112,6 +116,8 @@ impl WorkloadInfo {
             DataPlane::Outside
         } else if self.enrolment.host_network {
             DataPlane::HostNetwork
+        } else if self.enrolment.starting {
+            DataPlane::Starting
         } else {
             DataPlane::NotEnrolled
         }
@@ -192,6 +198,8 @@ fn enrolment(pod: &Pod) -> Enrolment {
         },
         host_network: spec.and_then(|s| s.host_network).unwrap_or(false),
         finished: matches!(phase, Some("Succeeded" | "Failed")),
+        starting: phase == Some("Pending")
+            && pod.status.as_ref().is_none_or(|s| s.pod_ip.is_none()),
         node: spec.and_then(|s| s.node_name.clone()).unwrap_or_default(),
     }
 }
@@ -213,25 +221,35 @@ pub fn highlight_missing_sidecar(injection: &Injection, has_sidecar: bool, ambie
     !ambient && is_injected(injection) && !has_sidecar
 }
 
-/// Pods with these labels, wherever they are. Without access to the whole
-/// cluster, only the ones in `near`: gateways usually run next to their Gateway.
+/// The same as [`pods_in_reach`], when it does not matter what is out of it.
 pub(super) async fn pods_anywhere(
     client: &Client,
     labels: &str,
     near: &str,
 ) -> Result<Vec<Pod>, String> {
+    let found = pods_in_reach(client, labels, near).await;
+    found.map(|(pods, _)| pods)
+}
+
+/// Pods with these labels, wherever they are. Without access to the whole
+/// cluster, only the ones in `near`, and why: gateways usually run next to their Gateway.
+pub(super) async fn pods_in_reach(
+    client: &Client,
+    labels: &str,
+    near: &str,
+) -> Result<(Vec<Pod>, Option<String>), String> {
     // Answering from the API server's cache keeps this cheap on big clusters.
     let query = ListParams::default().labels(labels).match_any();
     let everywhere: Api<Pod> = Api::all(client.clone());
-    let list = match everywhere.list(&query).await {
-        Ok(list) => Ok(list),
-        Err(_) => {
+    let why = |e: kube::Error| format!("unable to list pods with {labels}: {e}");
+    match everywhere.list(&query).await {
+        Ok(list) => Ok((list.items, None)),
+        Err(e) => {
             let near: Api<Pod> = Api::namespaced(client.clone(), near);
-            near.list(&query).await
+            let list = near.list(&query).await.map_err(why)?;
+            Ok((list.items, Some(why(e))))
         }
-    };
-    list.map(|l| l.items)
-        .map_err(|e| format!("unable to list pods with {labels}: {e}"))
+    }
 }
 
 /// Pods of one namespace, as sent by [`watch_pods`].

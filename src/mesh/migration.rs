@@ -8,6 +8,7 @@ use super::analyze::{AnalyzeMessage, Severity};
 use super::authz::AuthzPolicy;
 use super::inbound::gateways_of;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 const WAYPOINT: &str = "WAYPOINT";
 const ATTACH: &str = "ATTACH";
@@ -44,6 +45,33 @@ pub struct Place {
     pub with_sidecar: usize,
     /// On the network of their node.
     pub host_network: Vec<String>,
+    /// Labels of the pods of gateways: they keep their Envoy.
+    pub gateways: Vec<BTreeMap<String, String>>,
+    /// Labels of the pods that are no gateway.
+    pub apps: Vec<BTreeMap<String, String>>,
+}
+
+impl Place {
+    /// Whether a resource picks pods of gateways and no others: their Envoy goes
+    /// on doing what it says.
+    fn is_only_of_gateways(&self, kind: &str, manifest: &Value) -> bool {
+        let spec = &manifest["spec"];
+        let selector = match kind {
+            "AuthorizationPolicy" | "RequestAuthentication" | "WasmPlugin" | "Telemetry" => {
+                &spec["selector"]["matchLabels"]
+            }
+            "EnvoyFilter" => &spec["workloadSelector"]["labels"],
+            _ => return false,
+        };
+        let Some(wanted) = selector.as_object().filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let picks = |labels: &BTreeMap<String, String>| {
+            let mut all = wanted.iter();
+            all.all(|(k, v)| labels.get(k).map(String::as_str) == v.as_str())
+        };
+        self.gateways.iter().any(picks) && !self.apps.iter().any(picks)
+    }
 }
 
 /// Findings about the resources of a namespace, each `(kind, manifest)`.
@@ -90,6 +118,9 @@ pub fn check<'a>(
         );
     }
     for (kind, manifest) in resources {
+        if place.is_only_of_gateways(kind, manifest) {
+            continue;
+        }
         let text = |key: &str| manifest["metadata"][key].as_str().unwrap_or_default();
         let about = format!("{kind} {}/{}", text("namespace"), text("name"));
         if let Some((severity, code, message)) = finding(kind, manifest) {
@@ -118,7 +149,7 @@ fn finding(kind: &str, manifest: &Value) -> Option<(Severity, &'static str, &'st
             "DENY" if reads_http(&policy) => (
                 Error,
                 ATTACH,
-                "it is about HTTP, which ztunnel does not read: what it denies may get in",
+                "it is about HTTP, which ztunnel does not read: depending on its version, and on the rest of the rule, what it denies may get in, or it may refuse everything",
             ),
             "ALLOW" if filled(&spec["rules"]) => (
                 Info,
@@ -240,6 +271,7 @@ mod tests {
             ambient: true,
             with_sidecar: 2,
             host_network: vec!["agent".into()],
+            ..Place::default()
         };
         let found = check(&place, std::iter::empty());
         let severities: Vec<Severity> = found.iter().map(|m| m.severity).collect();
@@ -248,5 +280,47 @@ mod tests {
             [Severity::Error, Severity::Warning, Severity::Info]
         );
         assert_eq!(found[1].about(), Some(("Pod", "a", "agent")));
+    }
+
+    #[test]
+    fn a_deny_about_http_may_refuse_more() {
+        let manifest = json!({"metadata": {"namespace": "a", "name": "b"}, "spec":
+            {"action": "DENY", "rules": [{"to": [{"operation": {"paths": ["/a"]}}]}]}});
+        let policy = [("AuthorizationPolicy", &manifest)];
+        let found = check(&Place::default(), policy.into_iter());
+        let message = &found[0].message;
+        assert!(message.contains("may refuse everything"), "{message}");
+        assert!(message.contains("may get in"), "{message}");
+    }
+
+    #[rstest]
+    #[case("AuthorizationPolicy", json!({"selector": {"matchLabels": {"istio": "edge"}}, "rules": [{"to": [{"operation": {"paths": ["/a"]}}]}]}), 0)]
+    #[case("RequestAuthentication", json!({"selector": {"matchLabels": {"istio": "edge"}}}), 0)]
+    #[case("WasmPlugin", json!({"selector": {"matchLabels": {"istio": "edge"}}}), 0)]
+    #[case("Telemetry", json!({"selector": {"matchLabels": {"istio": "edge"}}}), 0)]
+    #[case("EnvoyFilter", json!({"workloadSelector": {"labels": {"istio": "edge"}}}), 0)]
+    // It is about an app too.
+    #[case("RequestAuthentication", json!({"selector": {"matchLabels": {"team": "web"}}}), 1)]
+    #[case("RequestAuthentication", json!({"selector": {"matchLabels": {"app": "shop"}}}), 1)]
+    // No pod has them now, and without a selector it is about all.
+    #[case("RequestAuthentication", json!({"selector": {"matchLabels": {"app": "gone"}}}), 1)]
+    #[case("RequestAuthentication", json!({}), 1)]
+    fn gateways_keep_what_is_only_theirs(
+        #[case] kind: &str,
+        #[case] spec: Value,
+        #[case] expected: usize,
+    ) {
+        let labels = |all: &[(&str, &str)]| {
+            let all = all.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+            all.collect::<BTreeMap<_, _>>()
+        };
+        let place = Place {
+            gateways: vec![labels(&[("istio", "edge"), ("team", "web")])],
+            apps: vec![labels(&[("app", "shop"), ("team", "web")])],
+            ..Place::default()
+        };
+        let manifest = json!({"metadata": {"namespace": "a", "name": "b"}, "spec": spec});
+        let found = check(&place, [(kind, &manifest)].into_iter());
+        assert_eq!(found.len(), expected);
     }
 }

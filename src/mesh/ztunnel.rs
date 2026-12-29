@@ -54,6 +54,14 @@ pub struct Service {
 }
 
 impl Service {
+    /// `(namespace, name)` of its waypoint. `None` without one, or when all
+    /// that is known of it is an address.
+    pub fn waypoint_ref(&self) -> Option<(String, String)> {
+        let (ns, name) = self.waypoint.as_ref()?.split_once('/')?;
+        let address = name.parse::<std::net::IpAddr>().is_ok();
+        (!address).then(|| (ns.to_string(), name.to_string()))
+    }
+
     pub fn healthy(&self) -> usize {
         self.endpoints.iter().filter(|e| e.healthy).count()
     }
@@ -73,14 +81,19 @@ fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_string()
 }
 
+/// Services by each of their addresses, as `network/ip`.
+type Addresses<'a> = HashMap<&'a str, String>;
+
 /// `default/waypoint.default.svc.cluster.local` is `default/waypoint`; one that
-/// is given by address stays as it is.
-fn waypoint_name(v: &Value) -> Option<String> {
+/// is given by address, `network/ip`, is the service that has it, and stays as
+/// it is when none does.
+fn waypoint_name(v: &Value, addresses: &Addresses) -> Option<String> {
     let to = v["waypoint"]["destination"].as_str()?;
-    let name = to.split_once('/').and_then(|(ns, host)| {
-        let name = host.strip_suffix(".cluster.local").unwrap_or(host);
-        let (name, rest) = name.split_once('.')?;
-        rest.starts_with(ns).then(|| format!("{ns}/{name}"))
+    let name = addresses.get(to).cloned().or_else(|| {
+        let (ns, host) = to.split_once('/')?;
+        let (name, rest) = host.split_once('.')?;
+        let domain = rest.strip_prefix(ns)?;
+        domain.starts_with(".svc").then(|| format!("{ns}/{name}"))
     });
     Some(name.unwrap_or_else(|| to.trim_start_matches('/').to_string()))
 }
@@ -118,9 +131,18 @@ impl View {
             };
             applies.then_some(received)
         });
+        let mut addresses = Addresses::new();
+        for s in list("services") {
+            for vip in s["vips"].as_array().into_iter().flatten() {
+                if let Some(vip) = vip.as_str() {
+                    let name = format!("{}/{}", text(s, "namespace"), text(s, "name"));
+                    addresses.insert(vip, name);
+                }
+            }
+        }
         let mut services: Vec<Service> = list("services")
             .iter()
-            .map(|s| service(s, &by_uid))
+            .map(|s| service(s, &by_uid, &addresses))
             .collect();
         services.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
         let suffix = format!("/ns/{ns}/sa/{account}");
@@ -133,7 +155,7 @@ impl View {
             workload: own.map(|w| Workload {
                 hbone: hbone(w),
                 healthy: w["status"] == "Healthy",
-                waypoint: waypoint_name(w),
+                waypoint: waypoint_name(w, &addresses),
                 services: names(&w["services"]),
             }),
             policies: policies.collect(),
@@ -153,7 +175,7 @@ impl View {
     }
 }
 
-fn service(s: &Value, by_uid: &HashMap<&str, &Value>) -> Service {
+fn service(s: &Value, by_uid: &HashMap<&str, &Value>, addresses: &Addresses) -> Service {
     let ports = s["ports"].as_object().into_iter().flatten();
     let mut ports: Vec<u64> = ports.filter_map(|(p, _)| p.parse().ok()).collect();
     ports.sort_unstable();
@@ -182,7 +204,7 @@ fn service(s: &Value, by_uid: &HashMap<&str, &Value>) -> Service {
         name: text(s, "name"),
         hostname: text(s, "hostname"),
         ports,
-        waypoint: waypoint_name(s),
+        waypoint: waypoint_name(s, addresses),
         endpoints,
     }
 }
@@ -420,6 +442,22 @@ mod tests {
             "certificates": [{"identity": "spiffe://cluster.local/ns/default/sa/reviews",
                 "state": "Available", "certChain": [], "rootCerts": []}],
         })
+    }
+
+    #[rstest]
+    #[case("infra/shared.infra.svc.cluster.local", "infra/shared")]
+    #[case("infra/shared.infra.svc.mesh.local", "infra/shared")]
+    #[case("/10.96.160.35", "10.96.160.35")]
+    #[case("net1/10.96.160.35", "net1/10.96.160.35")]
+    // The address of a service that is known.
+    #[case("/10.96.0.7", "default/reviews")]
+    #[case("net1/10.96.0.8", "default/reviews")]
+    fn waypoints_go_by_name_or_by_address(#[case] destination: &str, #[case] expected: &str) {
+        let mut dump = dump();
+        dump["services"][0]["vips"] = json!(["/10.96.0.7", "net1/10.96.0.8"]);
+        dump["services"][0]["waypoint"]["destination"] = json!(destination);
+        let view = View::new(&dump, "node-1", ("default", "reviews-1"), "reviews");
+        assert_eq!(view.services[0].waypoint.as_deref(), Some(expected));
     }
 
     #[test]

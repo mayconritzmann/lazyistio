@@ -57,15 +57,22 @@ pub(super) fn simulation_body(app: &App, s: &Simulation) -> Lines {
 
     let Some(route) = &s.route else {
         text.push(match (&app.envoy_err, s.through_gateway) {
+            // It has no Envoy: that is no news.
+            _ if ambient => match app.ztunnel.error().or(app.waypoint.error()) {
+                Some(e) => Line::from(fg(format!("✗ {e}"), theme::RED)),
+                None => match app.unnamed_waypoint() {
+                    Some(address) => Line::from(fg(
+                        format!("✗ its waypoint is {address}, an address of no service that ztunnel knows"),
+                        theme::RED,
+                    )),
+                    None => hint("reading its ztunnel, and the waypoint…"),
+                },
+            },
             (Some(e), false) => Line::from(fg(
                 format!("✗ unable to read the Envoy configuration: {e}"),
                 theme::RED,
             )),
-            _ => match app.ztunnel.error().or(app.waypoint.error()) {
-                Some(e) if ambient => Line::from(fg(format!("✗ {e}"), theme::RED)),
-                _ if ambient => hint("reading its ztunnel, and the waypoint…"),
-                _ => hint("reading routes…"),
-            },
+            _ => hint("reading routes…"),
         });
         return text;
     };

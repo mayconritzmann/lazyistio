@@ -1,6 +1,8 @@
 //! What istiod says about itself, the services and the proxies.
 
-use super::pods::{pod_facts, pods_anywhere, proxy_container_image, proxy_version_from_image};
+use super::pods::{
+    pod_facts, pods_anywhere, pods_in_reach, proxy_container_image, proxy_version_from_image,
+};
 use super::proxy::http_get;
 use crate::app::RegistryReading;
 use crate::mesh::istiod::{Metrics, Reading, Replica};
@@ -60,10 +62,18 @@ async fn fetch_nodes(client: &Client, near: &str) -> Option<Nodes> {
     let query = ListParams::default().match_any();
     let (ztunnels, cnis, listed) = tokio::join!(
         pods_anywhere(client, "app=ztunnel", near),
-        pods_anywhere(client, "k8s-app=istio-cni-node", near),
+        pods_in_reach(client, "k8s-app=istio-cni-node", near),
         every.list_metadata(&query),
     );
     let ztunnels = ztunnels.ok().filter(|z| !z.is_empty())?;
+    // They all are in one namespace: finding any is finding all.
+    let (cnis, cni_unread) = match cnis {
+        Ok((pods, why)) => {
+            let why = why.filter(|_| pods.is_empty());
+            (pods, why)
+        }
+        Err(e) => (Vec::new(), Some(e)),
+    };
     let mut out: BTreeMap<String, NodeAgents> = BTreeMap::new();
     let mut unlisted = None;
     match listed {
@@ -93,7 +103,7 @@ async fn fetch_nodes(client: &Client, near: &str) -> Option<Nodes> {
             (node.ztunnel, node.pods) = (Some(agent), pods);
         }
     }
-    for pod in cnis.iter().flatten() {
+    for pod in &cnis {
         let agent = agent_of(pod);
         let node = out.entry(node_of(pod)).or_default();
         if node.cni.as_ref().is_none_or(|known| !known.ready) {
@@ -106,6 +116,7 @@ async fn fetch_nodes(client: &Client, near: &str) -> Option<Nodes> {
     Some(Nodes {
         nodes: nodes.collect(),
         unlisted,
+        cni_unread,
     })
 }
 

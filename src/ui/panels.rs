@@ -184,6 +184,7 @@ pub(super) fn workload_status(
     match app.data_plane(w) {
         DataPlane::Ambient => return ("ambient".to_string(), theme::PURPLE, false),
         DataPlane::Pending => return ("▲ ambient pending".to_string(), theme::YELLOW, false),
+        DataPlane::Starting => return ("○ starting".to_string(), theme::GRAY, false),
         DataPlane::NotEnrolled => return ("✗ NOT ENROLLED".to_string(), theme::RED, true),
         DataPlane::HostNetwork => return ("host network".to_string(), theme::GRAY, false),
         DataPlane::Sidecar | DataPlane::Outside => {}

@@ -86,6 +86,9 @@ fn ambient_pod(annotation: Option<&str>, label: Option<&str>, host: bool, phase:
 #[case(None, Some("ambient"), false, "Running", false, DataPlane::NotEnrolled)]
 #[case(None, Some("none"), false, "Running", true, DataPlane::Outside)]
 #[case(None, None, true, "Running", true, DataPlane::HostNetwork)]
+#[case(None, None, false, "Pending", true, DataPlane::Starting)]
+#[case(None, None, true, "Pending", true, DataPlane::HostNetwork)]
+#[case(None, None, false, "Pending", false, DataPlane::Outside)]
 #[case(None, None, false, "Succeeded", true, DataPlane::Outside)]
 #[case(None, None, false, "Failed", true, DataPlane::Outside)]
 #[case(None, None, false, "Running", false, DataPlane::Outside)]
@@ -100,6 +103,17 @@ fn data_plane_is_what_is_in_effect(
     let w = workload_from_pod(&ambient_pod(annotation, label, host, phase));
     assert_eq!(w.data_plane(ns_ambient), expected);
     assert_eq!(w.enrolment.node, "node-1");
+}
+
+/// istio-cni had its chance when the network was set up.
+#[test]
+fn a_pod_with_an_address_is_not_starting() {
+    let mut pod = ambient_pod(None, None, false, "Pending");
+    pod.status.as_mut().unwrap().pod_ip = Some("10.0.0.1".into());
+    assert_eq!(
+        workload_from_pod(&pod).data_plane(true),
+        DataPlane::NotEnrolled
+    );
 }
 
 #[test]
@@ -844,6 +858,62 @@ async fn istiod_replicas_fail_one_by_one() {
         error.contains("no pod labeled app=istiod in mesh"),
         "{error}"
     );
+}
+
+async fn nodes_with(respond: fn(&str) -> Option<serde_json::Value>) -> crate::mesh::nodes::Nodes {
+    let reading = fetch_control_plane(fake_api(respond), "istio-system", 15014).await;
+    reading.unwrap().ambient.unwrap()
+}
+
+fn agents_api(path: &str) -> Option<serde_json::Value> {
+    let pod = |name: &str| json!([{"metadata": {"name": name, "namespace": "istio-system"}, "spec": {"nodeName": "a"}}]);
+    if path.starts_with("/api/v1/nodes") {
+        items(json!([{"metadata": {"name": "a"}}]))
+    } else if path.contains("app%3Dztunnel") {
+        items(pod("ztunnel-a"))
+    } else if path.contains("app%3Distiod") {
+        items(pod("istiod-a"))
+    } else {
+        items(json!([]))
+    }
+}
+
+#[tokio::test]
+async fn an_istio_cni_that_cannot_be_listed_is_told() {
+    // Seen everywhere, and there is none.
+    assert_eq!(nodes_with(agents_api).await.cni_unread, None);
+    // Only the namespace of istiod can be listed, and it is not there.
+    let near = nodes_with(|path| {
+        if path.starts_with("/api/v1/pods") {
+            forbidden()
+        } else {
+            agents_api(path)
+        }
+    });
+    let why = near.await.cni_unread.expect("it may be elsewhere");
+    assert!(why.contains("not allowed"), "{why}");
+    // Not even there.
+    let none = nodes_with(|path| {
+        if path.contains("istio-cni") {
+            forbidden()
+        } else {
+            agents_api(path)
+        }
+    });
+    assert!(none.await.cni_unread.is_some());
+    // Found in that namespace: all of them are.
+    let found = nodes_with(|path| {
+        if path.starts_with("/api/v1/pods") {
+            forbidden()
+        } else if path.contains("istio-cni") {
+            items(json!([{"metadata": {"name": "cni-a"}, "spec": {"nodeName": "a"}}]))
+        } else {
+            agents_api(path)
+        }
+    })
+    .await;
+    assert_eq!(found.cni_unread, None);
+    assert!(found.nodes[0].cni.is_some());
 }
 
 /// The server keeps the connection open, as a port-forward does for a while.
