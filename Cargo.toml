@@ -37,3 +37,5 @@ rstest = "0.24"
 
 [profile.release]
 strip = true
+lto = true
+codegen-units = 1
