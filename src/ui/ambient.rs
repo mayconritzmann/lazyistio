@@ -38,6 +38,17 @@ pub(super) fn ambient_view(app: &App, w: &WorkloadInfo, max: usize) -> TableView
     for m in missing.chain(policies).chain(peer_auth) {
         say(warning(format!("incomplete result: {m}")));
     }
+    let through = |s: &Section| s.way != Way::Direct;
+    if report.sections.iter().any(through) {
+        let gateways = if report.ingress_skips.is_empty() {
+            ""
+        } else {
+            ", nor ingress gateways"
+        };
+        say(hint(format!(
+            "callers with a sidecar do not go through the waypoint{gateways}"
+        )));
+    }
     if report.bypass {
         say(warning(
             "the waypoint can be bypassed: ztunnel also lets in callers that do not go through it"

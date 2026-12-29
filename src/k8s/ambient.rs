@@ -5,10 +5,10 @@ use super::resources::{fetch_dynamic_crd_objects, list_kind, list_kind_in, to_ma
 use crate::mesh::ambient::{Evidence, Labels, WaypointGateway, wanted_waypoint};
 use crate::mesh::authz::AuthzPolicy;
 use crate::mesh::inbound::services_of;
-use k8s_openapi::api::core::v1::{Namespace, Service};
+use k8s_openapi::api::core::v1::{Namespace, PodSpec, Service};
 use kube::Client;
 use kube::api::{Api, ListParams};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const GATEWAY_API: &str = "gateway.networking.k8s.io";
 
@@ -140,13 +140,27 @@ async fn ztunnel_version(
     node: &str,
     near: &str,
 ) -> Result<Option<String>, String> {
+    ztunnel_versions(client, near)
+        .await?
+        .remove(node)
+        .ok_or_else(|| format!("version of ztunnel: no pod of it found on node {node}"))
+}
+
+/// The same for every node that has one.
+pub(super) async fn ztunnel_versions(
+    client: &Client,
+    near: &str,
+) -> Result<BTreeMap<String, Option<String>>, String> {
     let pods = pods_anywhere(client, "app=ztunnel", near)
         .await
         .map_err(|e| format!("version of ztunnel: {e}"))?;
-    let spec = pods
+    let of = |spec: PodSpec| {
+        let version = proxy_version_from_image(proxy_container_image(&spec));
+        Some((spec.node_name?, version))
+    };
+    Ok(pods
         .into_iter()
         .filter_map(|p| p.spec)
-        .find(|s| s.node_name.as_deref() == Some(node))
-        .ok_or_else(|| format!("version of ztunnel: no pod of it found on node {node}"))?;
-    Ok(proxy_version_from_image(proxy_container_image(&spec)))
+        .filter_map(of)
+        .collect())
 }

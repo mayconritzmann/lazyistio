@@ -676,7 +676,14 @@ async fn simulation_asks_only_for_the_pods_of_the_service() {
     let of = |name: &str| ("shop".to_string(), name.to_string());
     let gateway = Some(("edge".to_string(), "gone".to_string()));
     let services = vec![of("relay"), of("missing")];
-    let found = gather_simulation(client, services, gateway, "istio-system".into()).await;
+    let found = gather_simulation(
+        client,
+        services,
+        gateway,
+        "istio-system".into(),
+        "istio-system".into(),
+    )
+    .await;
     let relay = found.pods[&of("relay")].as_ref().unwrap();
     assert_eq!(
         relay.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(),

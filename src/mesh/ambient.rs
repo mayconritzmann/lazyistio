@@ -11,7 +11,7 @@
 
 use super::access::Caller;
 use super::access::{self, Effect, Row};
-use super::authz::{self, AuthzPolicy, Peer, Verdict};
+use super::authz::{self, AuthzPolicy, Call, Decision, Enforced, Peer, Verdict};
 use super::describe::objects;
 use super::inbound::Ref;
 use serde_json::{Map, Value};
@@ -306,10 +306,72 @@ pub fn ztunnel_access(
     authz::access_by(&sent, source).verdict
 }
 
+/// What ztunnel does with a connection.
+pub fn ztunnel_decides(
+    policies: &[AuthzPolicy],
+    source: &Peer,
+    target: &Peer,
+    call: &Call,
+    root: &str,
+    version: Option<&str>,
+) -> Decision {
+    let decide = |empty_deny: bool| {
+        let received = receive(policies, target, root, Some(empty_deny));
+        let enforced = received.policies.iter().map(|sent| {
+            let kept = objects(sent.policy.spec.get("rules"));
+            Enforced {
+                policy: &sent.policy,
+                rules: sent.rules.iter().map(|(n, _)| *n).zip(kept).collect(),
+            }
+        });
+        authz::decide_by(enforced, source, call)
+    };
+    match empty_deny_matches(version) {
+        Some(known) => decide(known),
+        None => {
+            let (before, after) = (decide(false), decide(true));
+            if before == after {
+                before
+            } else {
+                Decision::Depends(vec![
+                    "the version of ztunnel, which is not known, decides what a DENY rule about \
+                     HTTP does"
+                        .to_string(),
+                ])
+            }
+        }
+    }
+}
+
+/// What a waypoint does with a request to `service`.
+pub fn waypoint_decides<'a>(
+    policies: impl Iterator<Item = &'a AuthzPolicy>,
+    id: &Ref,
+    service: Option<&Ref>,
+    source: &Peer,
+    call: &Call,
+    root: &str,
+) -> Decision {
+    let mine = policies.filter(|p| !p.dry_run && is_attached_to(p, id, service, root));
+    authz::decide_by(mine.map(Enforced::whole), source, call)
+}
+
+/// The identity a waypoint calls the pods with: Istio names its service account
+/// after the Gateway.
+pub fn waypoint_identity(id: &Ref) -> Peer {
+    Peer {
+        namespace: id.0.clone(),
+        service_account: id.1.clone(),
+        in_mesh: true,
+        ..Default::default()
+    }
+}
+
 pub type Labels = BTreeMap<String, String>;
 
 const USE_WAYPOINT: &str = "istio.io/use-waypoint";
 const USE_WAYPOINT_NAMESPACE: &str = "istio.io/use-waypoint-namespace";
+const INGRESS_USE_WAYPOINT: &str = "istio.io/ingress-use-waypoint";
 const WAYPOINT_FOR: &str = "istio.io/waypoint-for";
 const WAYPOINT_CLASS: &str = "istio-waypoint";
 
@@ -477,6 +539,15 @@ pub fn choose(ev: &Evidence, own: &Labels, ns: &str, service: bool) -> Choice {
     }
 }
 
+/// Whether ingress gateways go through the waypoint of a Service. By default
+/// they call its pods themselves, as sidecars always do.
+pub fn ingress_uses_waypoint(own: &Labels, ns_labels: &Labels) -> bool {
+    let set = [own, ns_labels]
+        .into_iter()
+        .find_map(|l| l.get(INGRESS_USE_WAYPOINT));
+    set.is_some_and(|v| v == "true")
+}
+
 /// How a request gets to the pod.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Way {
@@ -502,6 +573,8 @@ pub struct AmbientReport {
     pub sections: Vec<Section>,
     /// Someone can call the pod without going through its waypoint.
     pub bypass: bool,
+    /// Services whose waypoint ingress gateways skip.
+    pub ingress_skips: Vec<Ref>,
     pub unusable: Vec<(Ref, Unusable)>,
     /// `(namespace/name, why)` of attached policies that no waypoint applies.
     pub unbound: Vec<(String, String)>,
@@ -532,13 +605,12 @@ pub fn report(policies: &[AuthzPolicy], pod: &Peer, ev: &Evidence, root: &str) -
             Choice::Ready(id) => {
                 let all = policies.iter().chain(&ev.waypoint_policies);
                 let applied = waypoint(all, &id, service, root);
-                // Istio names its service account after the Gateway.
-                let itself = Peer {
-                    namespace: id.0.clone(),
-                    service_account: id.1.clone(),
-                    in_mesh: true,
-                    ..Default::default()
-                };
+                if let Some(service) = service
+                    && !ingress_uses_waypoint(labels, &ev.namespace_labels)
+                {
+                    out.ingress_skips.push(service.clone());
+                }
+                let itself = waypoint_identity(&id);
                 let answer = ztunnel_access(policies, &itself, pod, root, empty_deny);
                 identities.insert(id.clone());
                 out.sections.push(Section {
@@ -595,6 +667,17 @@ fn target_refs(p: &AuthzPolicy) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Whether a waypoint applies a policy to what is sent to `service`, or to the
+/// IP of a pod.
+fn is_attached_to(p: &AuthzPolicy, id: &Ref, service: Option<&Ref>, root: &str) -> bool {
+    target_refs(p).into_iter().any(|(kind, name)| match kind {
+        "Gateway" => p.namespace == id.0 && name == id.1,
+        "Service" => service.is_some_and(|(ns, s)| p.namespace == *ns && name == s),
+        "GatewayClass" => p.namespace == root && name == WAYPOINT_CLASS,
+        _ => false,
+    })
+}
+
 /// Who a waypoint lets through.
 fn waypoint<'a>(
     policies: impl Iterator<Item = &'a AuthzPolicy>,
@@ -602,15 +685,9 @@ fn waypoint<'a>(
     service: Option<&Ref>,
     root: &str,
 ) -> Applied {
-    let here = |p: &AuthzPolicy| {
-        target_refs(p).into_iter().any(|(kind, name)| match kind {
-            "Gateway" => p.namespace == id.0 && name == id.1,
-            "Service" => service.is_some_and(|(ns, s)| p.namespace == *ns && name == s),
-            "GatewayClass" => p.namespace == root && name == WAYPOINT_CLASS,
-            _ => false,
-        })
-    };
-    let (dry, mine): (Vec<_>, Vec<_>) = policies.filter(|p| here(p)).partition(|p| p.dry_run);
+    let (dry, mine): (Vec<_>, Vec<_>) = policies
+        .filter(|p| is_attached_to(p, id, service, root))
+        .partition(|p| p.dry_run);
     let report = access::callers_of(&mine, true, true);
     let audit = report.audit.into_iter().map(|id| (id, "AUDIT".to_string()));
     let dry = dry
@@ -1135,5 +1212,39 @@ mod tests {
         assert_eq!(names(&ev), ["default/a", "default/b"]);
         ev.unread_gateways.insert("default".into());
         assert_eq!(names(&ev), ["default/a"]);
+    }
+
+    #[rstest]
+    // Dropped: the policy is left with no rule, and lets nobody in.
+    #[case("ALLOW", json!([{"to": [{"operation": {"methods": ["GET"]}}]}]), "1.29.4", Decision::Denied(None))]
+    #[case("DENY", json!([{"to": [{"operation": {"methods": ["GET"]}}]}]), "1.29.4", Decision::Allowed(None))]
+    #[case("DENY", json!([{"to": [{"operation": {"methods": ["GET"]}}]}]), "1.33.0", Decision::Denied(Some(("default/p".into(), 1))))]
+    // Rules keep the place they were written in.
+    #[case("ALLOW", json!([
+        {"to": [{"operation": {"methods": ["GET"]}}]},
+        {"to": [{"operation": {"ports": ["9080"]}}]}
+    ]), "1.29.4", Decision::Allowed(Some(("default/p".into(), 2))))]
+    fn ztunnel_decides_a_connection(
+        #[case] action: &str,
+        #[case] rules: Value,
+        #[case] version: &str,
+        #[case] expected: Decision,
+    ) {
+        let policies = [policy("p", json!({"action": action, "rules": rules}))];
+        let call = Call {
+            method: "GET",
+            host: "reviews",
+            path: "/",
+            any_caller: false,
+            port: Some(9080),
+            header: &|_| None,
+        };
+        let decide = |v| ztunnel_decides(&policies, &peer("web"), &peer("reviews"), &call, ROOT, v);
+        assert_eq!(decide(Some(version)), expected);
+        // Without the version, only what does not depend on it is told.
+        match action {
+            "DENY" => assert!(matches!(decide(None), Decision::Depends(_))),
+            _ => assert_eq!(decide(None), expected),
+        }
     }
 }

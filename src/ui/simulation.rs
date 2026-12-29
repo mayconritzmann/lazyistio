@@ -615,19 +615,15 @@ fn fate(app: &App, s: &Simulation, d: &PathDest, home: &str) -> (String, Color) 
             theme::TEXT,
         );
     }
-    let bad = |g: &Gate| {
-        matches!(
-            g,
-            Gate::NoMtls | Gate::NoSidecar | Gate::Policies(Decision::Denied(_))
-        )
+    // ztunnel closes the connection: there is no answer of HTTP in it.
+    let closed = |g: &Gate| match g {
+        Gate::Ztunnel { decision, .. } => matches!(decision, Decision::Denied(_)),
+        Gate::Waypoint {
+            policies, ztunnel, ..
+        } => !matches!(policies, Decision::Denied(_)) && matches!(ztunnel, Decision::Denied(_)),
+        _ => false,
     };
-    let open = |g: &Gate| {
-        matches!(
-            g,
-            Gate::Policies(Decision::Allowed(_) | Decision::NotEnforced)
-        )
-    };
-    let (text, color) = if gates.iter().all(|(g, _)| open(g)) {
+    let (text, color) = if gates.iter().all(|(g, _)| g.is_open()) {
         (format!("The request reaches {name}."), theme::GREEN)
     } else if gates.iter().all(|(g, _)| *g == Gate::NoMtls) {
         (
@@ -639,7 +635,12 @@ fn fate(app: &App, s: &Simulation, d: &PathDest, home: &str) -> (String, Color) 
             format!("{name} is not reachable from other networks: its pods have no sidecar."),
             theme::RED,
         )
-    } else if gates.iter().all(|(g, _)| bad(g)) {
+    } else if gates.iter().all(|(g, _)| closed(g)) {
+        (
+            format!("The connection is refused by the ztunnel of {name}."),
+            theme::RED,
+        )
+    } else if gates.iter().all(|(g, _)| g.is_shut()) {
         (format!("403: {name} denies the request."), theme::RED)
     } else {
         (
@@ -886,12 +887,6 @@ fn push_reach(text: &mut Lines, reach: &Reach) {
             _ if *gate == Gate::Remote => String::new(),
             _ => format!("  ({count} {})", if *count == 1 { "pod" } else { "pods" }),
         };
-        let policy = |(id, rule): &(String, usize)| {
-            vec![
-                fg(format!("AP/{id}"), theme::PURPLE),
-                Span::raw(format!(" rule {rule}")),
-            ]
-        };
         let plain = |t: &str| vec![Span::raw(t.to_string())];
         let (mark, color, what, why) = match gate {
             Gate::NoMtls => (
@@ -914,35 +909,27 @@ fn push_reach(text: &mut Lines, reach: &Reach) {
                 "refused",
                 plain("the gateway only passes mTLS on, and this pod has no sidecar"),
             ),
-            Gate::Policies(Decision::Allowed(Some(by))) => {
-                ("✓", theme::GREEN, "allowed", policy(by))
+            Gate::Policies(decision) => {
+                push_decision(text, decision, "", &pods);
+                continue;
             }
-            Gate::Policies(Decision::Allowed(None)) => (
-                "✓",
-                theme::GREEN,
-                "allowed",
-                plain("no ALLOW policy applies"),
-            ),
-            Gate::Policies(Decision::Denied(Some(by))) => ("✗", theme::RED, "denied", policy(by)),
-            Gate::Policies(Decision::Denied(None)) => (
-                "✗",
-                theme::RED,
-                "denied",
-                plain("no ALLOW rule matches this request"),
-            ),
-            Gate::Policies(Decision::NotEnforced) => (
-                "○",
-                theme::GRAY,
-                "open",
-                plain("no sidecar: policies are not enforced"),
-            ),
-            Gate::Policies(Decision::Depends(doubts)) => {
-                for doubt in doubts {
-                    text.push(Line::from(vec![
-                        bold("  ? ", theme::YELLOW),
-                        fg(cell("depends", 10), theme::YELLOW),
-                        Span::raw(format!("{doubt}{pods}")),
-                    ]));
+            Gate::Ztunnel { decision, skipped } => {
+                push_decision(text, decision, "by ztunnel, which reads only L4", &pods);
+                if let Some((ns, name)) = skipped {
+                    text.push(hint(format!(
+                        "    waypoint {ns}/{name} is not on the way of this caller: its policies do not apply"
+                    )));
+                }
+                continue;
+            }
+            Gate::Waypoint {
+                id: (ns, name),
+                policies,
+                ztunnel,
+            } => {
+                push_decision(text, policies, &format!("by waypoint {ns}/{name}"), &pods);
+                if !matches!(policies, Decision::Denied(_)) {
+                    push_decision(text, ztunnel, "by ztunnel, about the waypoint", &pods);
                 }
                 continue;
             }
@@ -952,4 +939,54 @@ fn push_reach(text: &mut Lines, reach: &Reach) {
         spans.push(fg(pods, theme::GRAY));
         text.push(Line::from(spans));
     }
+}
+
+/// What the policies say, and who applies them when it is not a sidecar.
+fn push_decision(text: &mut Lines, decision: &Decision, by_whom: &str, pods: &str) {
+    let policy = |(id, rule): &(String, usize)| {
+        vec![
+            fg(format!("AP/{id}"), theme::PURPLE),
+            Span::raw(format!(" rule {rule}")),
+        ]
+    };
+    let plain = |t: &str| vec![Span::raw(t.to_string())];
+    let (mark, color, what, why) = match decision {
+        Decision::Allowed(Some(by)) => ("✓", theme::GREEN, "allowed", policy(by)),
+        Decision::Allowed(None) => (
+            "✓",
+            theme::GREEN,
+            "allowed",
+            plain("no ALLOW policy applies"),
+        ),
+        Decision::Denied(Some(by)) => ("✗", theme::RED, "denied", policy(by)),
+        Decision::Denied(None) => (
+            "✗",
+            theme::RED,
+            "denied",
+            plain("no ALLOW rule matches this request"),
+        ),
+        Decision::NotEnforced => (
+            "○",
+            theme::GRAY,
+            "open",
+            plain("no sidecar: policies are not enforced"),
+        ),
+        Decision::Depends(doubts) => {
+            for doubt in doubts {
+                text.push(Line::from(vec![
+                    bold("  ? ", theme::YELLOW),
+                    fg(cell("depends", 10), theme::YELLOW),
+                    Span::raw(format!("{doubt}{pods}")),
+                ]));
+            }
+            return;
+        }
+    };
+    let mut spans = vec![bold(format!("  {mark} "), color), fg(cell(what, 10), color)];
+    spans.extend(why);
+    if !by_whom.is_empty() {
+        spans.push(fg(format!("  {by_whom}"), theme::GRAY));
+    }
+    spans.push(fg(pods.to_string(), theme::GRAY));
+    text.push(Line::from(spans));
 }

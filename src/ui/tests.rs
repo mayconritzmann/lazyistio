@@ -1241,6 +1241,7 @@ fn simulated(
             .into(),
         peer_auth: everywhere.map(|ns| (ns, (peer_auth.clone(), None))).into(),
         gateway: through.map(Ok),
+        ..Default::default()
     }
 }
 
@@ -4049,4 +4050,88 @@ async fn the_bottom_line_tells_how_to_quit() {
     for (w, h) in [(80, 24), (120, 36), (180, 50)] {
         row(&draw(&mut app(), w, h), "ctrl+d quit");
     }
+}
+
+/// The pod of cart-service in ambient mode, behind a waypoint, with one policy
+/// for it and one for ztunnel.
+fn simulated_ambient(
+    policy: Value,
+    through: Option<WorkloadInfo>,
+    labels: &[(&str, &str)],
+) -> SimulationEvidence {
+    let mut evidence = simulated(vec![policy], vec![], through);
+    let id = ("default".to_string(), "cart-service".to_string());
+    for pod in evidence.pods.get_mut(&id).unwrap().as_mut().unwrap() {
+        pod.has_sidecar = false;
+        pod.enrolment = enrolment(Redirection::Enabled);
+    }
+    let labels = labels.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+    let ev = AmbientEvidence {
+        namespace_labels: [("istio.io/use-waypoint".to_string(), "waypoint".to_string())].into(),
+        services: vec![(id.clone(), labels.collect())],
+        gateways: vec![WaypointGateway::from_manifest(&json!({
+            "metadata": {"namespace": "default", "name": "waypoint"},
+            "status": {"addresses": [{"value": "10.0.0.1"}]}}))],
+        ..Default::default()
+    };
+    evidence.ambient = [(id, ev)].into();
+    evidence.ztunnels = [("node-1".to_string(), Some("1.29.4".to_string()))].into();
+    evidence
+}
+
+#[tokio::test]
+async fn simulation_to_an_ambient_pod_follows_ztunnel() {
+    let mut app = app_with_canary();
+    press(&mut app, ":simulate\n");
+    let typed = app.prompt.as_ref().unwrap().text.len();
+    press(&mut app, &"\x08".repeat(typed));
+    press(&mut app, "GET cart-service/x\n");
+    let mut answer = |policy: Value| {
+        let id = app.request_id();
+        let evidence = simulated_ambient(policy, None, &[]);
+        app.apply(AppEvent::Simulated { id, evidence });
+        draw(&mut app, 180, 50)
+    };
+    // A sidecar would let it in; ztunnel drops the rule, and nobody gets in.
+    let get = authorization(json!([{"to": [{"operation": {"methods": ["GET"]}}]}]));
+    let screen = answer(get);
+    row(
+        &screen,
+        "The connection is refused by the ztunnel of cart-service",
+    );
+    row(
+        &screen,
+        "✗ denied    no ALLOW rule matches this request  by ztunnel",
+    );
+    row(
+        &screen,
+        "waypoint default/waypoint is not on the way of this caller",
+    );
+    // One of the waypoint is of no use against a sidecar.
+    let attached = json!({"metadata": {"namespace": "default", "name": "relay"},
+        "spec": attached("Service", "cart-service", json!([]))});
+    row(&answer(attached), "The request reaches cart-service");
+}
+
+#[rstest]
+#[case(&[], "The request reaches cart-service")]
+#[case(&[("istio.io/ingress-use-waypoint", "true")], "403: cart-service :80 denies the request.")]
+#[tokio::test]
+async fn an_ingress_gateway_skips_the_waypoint_unless_told(
+    #[case] labels: &[(&str, &str)],
+    #[case] expected: &str,
+) {
+    let mut app = app_with_canary();
+    app.show_inbound = true;
+    press(&mut app, ":simulate\n");
+    press(
+        &mut app,
+        &format!("{}\n", "\x08".repeat(" X-Store-Canary=true".len())),
+    );
+    let id = app.request_id();
+    let nobody = json!({"metadata": {"namespace": "default", "name": "relay"},
+        "spec": attached("Service", "cart-service", json!([]))});
+    let evidence = simulated_ambient(nobody, Some(ingress()), labels);
+    app.apply(AppEvent::Simulated { id, evidence });
+    row(&draw(&mut app, 180, 50), expected);
 }

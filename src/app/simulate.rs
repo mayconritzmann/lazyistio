@@ -4,7 +4,8 @@
 use super::events::AppEvent;
 use super::{App, Focus, Prompt, PromptKind};
 use crate::k8s::{self, SimulationEvidence, WorkloadInfo};
-use crate::mesh::authz::{self, Call, Decision, Peer};
+use crate::mesh::ambient::{self, Choice, Unusable};
+use crate::mesh::authz::{self, AuthzPolicy, Call, Decision, Peer};
 use crate::mesh::envoy::RouteRow;
 use crate::mesh::gateway::{self, Scenario, Server};
 use crate::mesh::inbound::{self, EastWest, GatewayRoutes, Inbound, Ref};
@@ -187,6 +188,54 @@ pub enum Gate {
     /// not visible.
     Remote,
     Policies(Decision),
+    /// A pod in ambient mode, called without a waypoint in between. ztunnel
+    /// closes the connections it refuses. `skipped` is the waypoint this caller
+    /// does not go through, though the Service has it.
+    Ztunnel {
+        decision: Decision,
+        skipped: Option<Ref>,
+    },
+    /// The waypoint `id` decides, and then ztunnel does about the waypoint.
+    Waypoint {
+        id: Ref,
+        policies: Decision,
+        ztunnel: Decision,
+    },
+}
+
+impl Gate {
+    /// What each one on the way decides.
+    fn decisions(&self) -> Vec<&Decision> {
+        match self {
+            Gate::Policies(d) | Gate::Ztunnel { decision: d, .. } => vec![d],
+            Gate::Waypoint {
+                policies, ztunnel, ..
+            } => vec![policies, ztunnel],
+            Gate::NoMtls | Gate::NoSidecar | Gate::Remote => Vec::new(),
+        }
+    }
+
+    pub fn is_shut(&self) -> bool {
+        matches!(self, Gate::NoMtls | Gate::NoSidecar)
+            || (self.decisions().iter()).any(|d| matches!(d, Decision::Denied(_)))
+    }
+
+    pub fn is_open(&self) -> bool {
+        let all = self.decisions();
+        let open = |d: &&Decision| matches!(d, Decision::Allowed(_) | Decision::NotEnforced);
+        !all.is_empty() && all.iter().all(open)
+    }
+}
+
+/// Who calls, as far as waypoints are concerned.
+#[derive(Clone, Copy, PartialEq)]
+enum CallerKind {
+    /// Its ztunnel sends the request to the waypoint.
+    Ambient,
+    /// Goes to the waypoint only when told to.
+    Gateway,
+    /// Calls the pods itself.
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -412,9 +461,12 @@ impl App {
             .collect();
         let client = self.client.clone();
         let root = self.profile.root_namespace.clone();
+        let istiod = self.profile.istiod_namespace.clone();
         self.spawn_logged(
             (commands.join("; "), false),
-            async move { Ok(k8s::gather_simulation(client, services, gateway, root).await) },
+            async move {
+                Ok(k8s::gather_simulation(client, services, gateway, root, istiod).await)
+            },
             |evidence| {
                 let errors = evidence.errors();
                 (!errors.is_empty()).then(|| errors.join("; "))
@@ -474,7 +526,8 @@ impl App {
                 };
                 let mut request = s.request.clone();
                 request.host = route.full_host.clone().unwrap_or(request.host);
-                match self.gate(evidence, &source, pod, &request, port, route.is_mutual()) {
+                let to = (pod, None);
+                match self.gate(evidence, &source, to, &request, port, route.is_mutual()) {
                     Ok(gate) => Reach::Pods(vec![(gate, 1)]),
                     Err(e) => Reach::Unknown(e),
                 }
@@ -514,6 +567,11 @@ impl App {
                 Some(w) => self.as_peer(w),
                 None => return Reach::Loading,
             },
+        };
+        let caller = match (&evidence.gateway, &self.selected_workload) {
+            (Some(_), _) => CallerKind::Gateway,
+            (None, Some(w)) if !east_west && self.is_ambient(w) => CallerKind::Ambient,
+            _ => CallerKind::Other,
         };
         // The addresses Envoy has for the cluster tell which pods of the
         // Service are in it: a subset leaves some out.
@@ -556,7 +614,7 @@ impl App {
                 self.gate(
                     evidence,
                     &source,
-                    pod,
+                    (pod, Some((&service, caller))),
                     &route.resolution.sent,
                     port,
                     east_west,
@@ -588,12 +646,13 @@ impl App {
         Reach::Pods(gates)
     }
 
-    /// mTLS first, then the policies.
+    /// mTLS first, then the policies. The pod comes with the Service it was
+    /// called by, and by whom.
     fn gate(
         &self,
         evidence: &SimulationEvidence,
         source: &Peer,
-        pod: &WorkloadInfo,
+        (pod, called): (&WorkloadInfo, Option<(&Ref, CallerKind)>),
         request: &Request,
         port: Option<u32>,
         any_caller: bool,
@@ -609,6 +668,7 @@ impl App {
         };
         let root = &self.profile.root_namespace;
         let mut source = source.clone();
+        let ambient = self.is_ambient(pod);
         if target.in_mesh && evidence.gateway_name() != Some((ns, &pod.name)) {
             let Some((peer_auth, missing)) = evidence.peer_auth.get(ns) else {
                 return Err(format!("PeerAuthentications of {ns} were not read"));
@@ -623,8 +683,9 @@ impl App {
                 .find(|(p, _)| Some(p) == port.map(|p| p.to_string()).as_ref());
             match own.map_or(accepts.mode, |(_, mode)| *mode) {
                 Mode::Strict if !source.in_mesh => return Ok(Gate::NoMtls),
-                // Without mTLS the caller has no identity.
-                Mode::Disable => source.in_mesh = false,
+                // Without mTLS the caller has no identity. Ambient mode has no
+                // such thing: HBONE always carries one.
+                Mode::Disable if !ambient => source.in_mesh = false,
                 _ => {}
             }
         }
@@ -636,9 +697,71 @@ impl App {
             port,
             header: &|name| request.header(name),
         };
+        if ambient {
+            return self.ambient_gate(evidence, &source, (pod, called), &call, policies);
+        }
         Ok(Gate::Policies(authz::decide(
             policies, &source, &target, &call, root,
         )))
+    }
+
+    /// The same for a pod in ambient mode.
+    fn ambient_gate(
+        &self,
+        evidence: &SimulationEvidence,
+        source: &Peer,
+        (pod, called): (&WorkloadInfo, Option<(&Ref, CallerKind)>),
+        call: &Call,
+        policies: &[AuthzPolicy],
+    ) -> Result<Gate, String> {
+        let (root, target) = (&self.profile.root_namespace, self.as_peer(pod));
+        let version = evidence.ztunnels.get(&pod.enrolment.node);
+        let version = version.and_then(Option::as_deref);
+        let ztunnel = |source: &Peer| {
+            ambient::ztunnel_decides(policies, source, &target, call, root, version)
+        };
+        let found = called.and_then(|(id, caller)| {
+            let ev = evidence.ambient.get(id)?;
+            let (_, labels) = ev.services.iter().find(|(service, _)| service == id)?;
+            Some((id, caller, ev, labels))
+        });
+        let Some((service, caller, ev, labels)) = found else {
+            return Ok(Gate::Ztunnel {
+                decision: ztunnel(source),
+                skipped: None,
+            });
+        };
+        let goes = match caller {
+            CallerKind::Ambient => true,
+            CallerKind::Gateway => ambient::ingress_uses_waypoint(labels, &ev.namespace_labels),
+            CallerKind::Other => false,
+        };
+        match ambient::choose(ev, labels, &pod.namespace, true) {
+            Choice::Ready(id) if goes => {
+                let all = policies.iter().chain(&ev.waypoint_policies);
+                let itself = ambient::waypoint_identity(&id);
+                Ok(Gate::Waypoint {
+                    policies: ambient::waypoint_decides(
+                        all,
+                        &id,
+                        Some(service),
+                        source,
+                        call,
+                        root,
+                    ),
+                    ztunnel: ztunnel(&itself),
+                    id,
+                })
+            }
+            Choice::Unusable(_, Unusable::Unread) if goes => Err(ev.missing.join("; ")),
+            choice => Ok(Gate::Ztunnel {
+                decision: ztunnel(source),
+                skipped: match choice {
+                    Choice::Ready(id) => Some(id),
+                    _ => None,
+                },
+            }),
+        }
     }
 }
 

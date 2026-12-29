@@ -329,23 +329,53 @@ pub fn decide(
     if !target.in_mesh {
         return Decision::NotEnforced;
     }
+    let covering = policies.iter().filter(|p| p.covers(target, root));
+    decide_by(covering.map(Enforced::whole), source, call)
+}
+
+/// A policy known to apply to the target, with the rules in force and their
+/// place in it.
+pub(super) struct Enforced<'a> {
+    pub policy: &'a AuthzPolicy,
+    pub rules: Vec<(usize, &'a Map<String, Value>)>,
+}
+
+impl<'a> Enforced<'a> {
+    pub fn whole(policy: &'a AuthzPolicy) -> Self {
+        let rules = objects(policy.spec.get("rules"));
+        Self {
+            policy,
+            rules: rules
+                .into_iter()
+                .enumerate()
+                .map(|(i, rule)| (i + 1, rule))
+                .collect(),
+        }
+    }
+}
+
+pub(super) fn decide_by<'a>(
+    policies: impl Iterator<Item = Enforced<'a>>,
+    source: &Peer,
+    call: &Call,
+) -> Decision {
     let mut doubts = Vec::new();
     let mut has_allow = false;
     let (mut allowed, mut denied, mut maybe_allowed) = (None, None, Vec::new());
-    for p in policies.iter().filter(|p| p.covers(target, root)) {
+    for Enforced { policy: p, rules } in policies {
         let id = format!("{}/{}", p.namespace, p.name);
         has_allow |= p.action() == "ALLOW";
-        for (i, rule) in objects(p.spec.get("rules")).into_iter().enumerate() {
-            let at = (id.clone(), i + 1);
+        for (n, rule) in rules {
+            let at = (id.clone(), n);
             match (p.action(), rule_holds(rule, source, call, &p.namespace)) {
                 ("AUDIT", _) | (_, Holds::No) => {}
                 ("ALLOW", Holds::Yes) => allowed = allowed.or(Some(at)),
                 ("ALLOW", Holds::Maybe(why)) => {
-                    maybe_allowed.push(format!("{id} rule {} allows it only with {why}", i + 1));
+                    maybe_allowed.push(format!("{id} rule {n} allows it only with {why}"));
                 }
                 ("DENY", Holds::Yes) => denied = denied.or(Some(at)),
                 ("DENY", Holds::Maybe(why)) => {
-                    doubts.push(format!("{id} rule {} denies it with {why}", i + 1));
+                    doubts.push(format!("{id} rule {n} denies it with {why}"));
                 }
                 (_, _) => doubts.push(format!("the external authorizer of {id} decides")),
             }
