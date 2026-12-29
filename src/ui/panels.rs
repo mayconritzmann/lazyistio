@@ -213,8 +213,9 @@ pub(super) fn workload_status(
 /// Two-letter tag and color of a resource kind.
 pub(super) fn kind_tag(kind: &str) -> (&'static str, Color) {
     let color = match kind {
-        "VirtualService" | "DestinationRule" | "Gateway" | "ServiceEntry" => theme::BLUE,
-        "AuthorizationPolicy" | "PeerAuthentication" => theme::PURPLE,
+        "VirtualService" | "DestinationRule" | "Gateway" | "ServiceEntry" | "HTTPRoute"
+        | "GRPCRoute" | "KubernetesGateway" => theme::BLUE,
+        "AuthorizationPolicy" | "PeerAuthentication" | "RequestAuthentication" => theme::PURPLE,
         _ => theme::GRAY,
     };
     (palette::tag(kind), color)
@@ -280,7 +281,7 @@ pub(super) fn render_resources(frame: &mut Frame, app: &mut App, area: Rect) {
             let (tag, color) = kind_tag(&r.kind);
             // Summaries start with the resource name, which has its own column.
             let info = r.summary.strip_prefix(&r.name).unwrap_or(&r.summary);
-            let problem = problems.get(&(r.kind.as_str(), r.namespace.as_str(), r.name.as_str()));
+            let problem = problems.get(&(r.api_kind(), r.namespace.as_str(), r.name.as_str()));
             let (mark, mark_color) = problem.map_or(("", theme::GRAY), |s| severity(*s));
             let mark = if mark.is_empty() {
                 String::new()

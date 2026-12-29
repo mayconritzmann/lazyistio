@@ -107,3 +107,39 @@ spec:
     - to:
         - operation:
             paths: ["/admin*"]
+---
+# A gateway of the Gateway API, and a route for it and for calls in the mesh.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: edge
+  namespace: default
+  annotations:
+    networking.istio.io/service-type: ClusterIP
+spec:
+  gatewayClassName: istio
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      hostname: ratings.example.com
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ratings
+  namespace: default
+spec:
+  parentRefs:
+    - name: edge
+    - group: ""
+      kind: Service
+      name: ratings
+      port: 9080
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /ratings}
+      backendRefs:
+        - {name: ratings, port: 9080}
+    - backendRefs:
+        - {name: ratings, port: 9080}

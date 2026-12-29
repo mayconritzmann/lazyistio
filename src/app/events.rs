@@ -180,7 +180,7 @@ impl App {
         self.routes_cursor = match chosen {
             Some(chosen) => rows.iter().position(|r| same(r, &chosen)),
             None => {
-                let configured = |r: &&&RouteRow| r.route.virtual_service.is_some();
+                let configured = |r: &&&RouteRow| r.route.source.is_some();
                 // Istio repeats VirtualServices on port 80, where the service
                 // may not exist: prefer one that leads somewhere.
                 let has = |cluster: &str| {

@@ -161,7 +161,7 @@ fn tls_rows(listeners: &Value) -> Vec<RouteRow> {
                 merged: 0,
                 route: PathRoute {
                     match_: "TLS (SNI)".to_string(),
-                    virtual_service: None,
+                    source: None,
                     action: PathAction::Forward(route.dests.clone()),
                 },
                 spec: Default::default(),

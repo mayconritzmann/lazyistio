@@ -17,7 +17,7 @@ mod resources;
 mod simulation;
 mod ztunnel;
 
-pub use ambient::gather_ambient;
+pub use ambient::{gather_ambient, gather_waypoint};
 pub use cluster::{ClusterInfo, context_name_from, fetch};
 pub use connect::{Connection, connect};
 pub use discover::discover;

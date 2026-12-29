@@ -115,6 +115,12 @@ impl WorkloadInfo {
         }
     }
 
+    /// Name of the Gateway this pod was deployed for.
+    pub fn gateway_name(&self) -> Option<&str> {
+        let name = self.labels.get("gateway.networking.k8s.io/gateway-name");
+        name.map(String::as_str)
+    }
+
     pub fn is_waypoint(&self) -> bool {
         self.labels.get(MANAGED).map(String::as_str) == Some(MANAGED_WAYPOINT)
     }

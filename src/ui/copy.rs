@@ -183,7 +183,7 @@ pub(super) fn copy_detail(app: &App) -> Option<Copyable> {
     }
     if app.on_access_tab()
         && let Some(w) = &app.selected_workload
-        && app.is_ambient(w)
+        && app.has_ways(w)
     {
         let (report, _) = app.ambient_report()?;
         let lines = ambient_lines(app, &report, app.access_cursor);

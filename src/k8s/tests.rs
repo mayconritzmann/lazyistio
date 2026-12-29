@@ -25,6 +25,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::ListParams;
 use kube::{Api, Client};
 use rstest::rstest;
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -423,14 +424,15 @@ async fn answers_are_asked_for_compressed() {
 
 #[tokio::test]
 async fn resources_are_read_from_the_version_the_cluster_serves() {
-    // Like a real mesh: `v1` for everything but EnvoyFilter, and one kind
-    // that is not installed.
+    // Like a real mesh: `v1` for everything but EnvoyFilter and WasmPlugin,
+    // and one kind that is not installed.
     let client = fake_api(|path| {
         let (api, plural) = path.split_once("/namespaces/default/")?;
         match (api.rsplit('/').next()?, plural.split('?').next()?) {
             (_, "sidecars") => None,
             ("v1alpha3", "envoyfilters") => Some(list_with("filter")),
-            ("v1", p) if p != "envoyfilters" => Some(list_with("x")),
+            ("v1alpha1", "wasmplugins") => Some(list_with("plugin")),
+            ("v1", p) if !matches!(p, "envoyfilters" | "wasmplugins") => Some(list_with("x")),
             _ => None,
         }
     });
@@ -440,7 +442,10 @@ async fn resources_are_read_from_the_version_the_cluster_serves() {
         filter.manifest["apiVersion"],
         "networking.istio.io/v1alpha3"
     );
-    assert_eq!(resources.len(), 7);
+    assert_eq!(resources.len(), 13);
+    // One of each API, told apart.
+    let is = |kind: &str| resources.iter().filter(|r| r.kind == kind).count();
+    assert_eq!((is("Gateway"), is("KubernetesGateway")), (1, 1));
     assert_eq!(skipped.len(), 1, "{skipped:?}");
     assert_eq!(
         (skipped[0].kind, skipped[0].absent),
@@ -544,6 +549,7 @@ async fn inbound_joins_services_virtual_services_and_gateways() {
         relay,
         vec!["shop".into(), "istio-system".into()],
         15000,
+        None,
     )
     .await;
     assert_eq!(found.services, ["relay"]);
@@ -572,6 +578,44 @@ async fn inbound_joins_services_virtual_services_and_gateways() {
     assert!(found.east_west[0].exposes("relay.shop.svc.cluster.local"));
     // The root namespace has no VirtualServices API here: said, not hidden.
     assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
+}
+
+#[tokio::test]
+async fn inbound_follows_the_routes_of_the_gateway_api() {
+    let client = fake_api(|path| {
+        let list = |items: serde_json::Value| {
+            Some(json!({"apiVersion": "v1", "kind": "List", "metadata": {}, "items": items}))
+        };
+        match path.split('?').next()? {
+            "/api/v1/namespaces/shop/services" => list(json!([
+                {"metadata": {"name": "relay"}, "spec": {"selector": {"app": "relay"}}}])),
+            "/apis/gateway.networking.k8s.io/v1/namespaces/shop/httproutes" => list(json!([
+                {"metadata": {"name": "relay", "namespace": "shop"}, "spec": {
+                    "parentRefs": [{"name": "edge"}, {"group": "", "kind": "Service", "name": "relay"}],
+                    "rules": [{"backendRefs": [{"name": "relay", "port": 80}]}]}},
+                {"metadata": {"name": "other", "namespace": "shop"}, "spec": {
+                    "parentRefs": [{"name": "edge"}],
+                    "rules": [{"backendRefs": [{"name": "other", "port": 80}]}]}}])),
+            "/apis/gateway.networking.k8s.io/v1/namespaces/shop/gateways/edge" => Some(
+                json!({"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+                    "metadata": {"name": "edge", "namespace": "shop"}, "spec": {"listeners": []}}),
+            ),
+            "/api/v1/pods" => list(json!([])),
+            _ => None,
+        }
+    });
+    let relay = pod("shop", "relay-1", "sa", vec![]);
+    let mut relay = workload_from_pod(&relay);
+    relay.labels.insert("app".to_string(), "relay".to_string());
+    let found = fetch_inbound(client, relay, vec!["shop".into()], 15000, None).await;
+    assert_eq!(found.entries.len(), 1);
+    let entry = &found.entries[0];
+    assert_eq!((entry.source.tag(), entry.mesh), ("HR", true));
+    assert_eq!(entry.hosts, ["relay.shop"]);
+    assert_eq!(
+        entry.gateways[0].routes,
+        Err("no ready pod with gateway.networking.k8s.io/gateway-name=edge".to_string())
+    );
 }
 
 #[tokio::test]
@@ -706,8 +750,9 @@ async fn older_istio_without_v1_still_works() {
     let (resources, skipped) = fetch_istio_resources(client.clone(), "default")
         .await
         .unwrap();
-    assert_eq!(resources.len(), 7);
-    assert_eq!(skipped.len(), 1);
+    assert_eq!(resources.len(), 10);
+    // GRPCRoute, Telemetry, WasmPlugin and EnvoyFilter were never `v1beta1`.
+    assert_eq!(skipped.len(), 4);
     let (policies, missing) = fetch_authorization_policies(client, "default", ISTIO_SYSTEM)
         .await
         .unwrap();

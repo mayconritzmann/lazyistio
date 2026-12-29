@@ -20,6 +20,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 static CLUSTER: Mutex<()> = Mutex::const_new(());
 
 pub struct Lazyistio {
+    /// How long to wait for something to show.
+    pub patience: Duration,
     pub app: App,
     _alone: MutexGuard<'static, ()>,
 }
@@ -27,10 +29,10 @@ pub struct Lazyistio {
 impl Lazyistio {
     /// Started the way `main` does it, in the namespace of bookinfo.
     async fn start() -> Self {
-        Self::start_in("kind-lazyistio-lab").await
+        Self::start_in("kind-lazyistio-lab", PATIENCE).await
     }
 
-    pub async fn start_in(context: &str) -> Self {
+    pub async fn start_in(context: &str, patience: Duration) -> Self {
         let alone = CLUSTER.lock().await;
         let cluster = k8s::connect().await.expect("a cluster");
         assert_eq!(
@@ -42,7 +44,11 @@ impl Lazyistio {
         app.kube_context = cluster.context;
         app.istioctl = k8s::has_istioctl();
         app.spawn_discover();
-        let mut lazyistio = Self { app, _alone: alone };
+        let mut lazyistio = Self {
+            app,
+            patience,
+            _alone: alone,
+        };
         lazyistio.see(&["istio-system"]).await;
         lazyistio.press(":ns default\n");
         lazyistio.see(&["productpage-v1"]).await;
@@ -96,7 +102,7 @@ impl Lazyistio {
                 return screen;
             };
             assert!(
-                start.elapsed() < PATIENCE,
+                start.elapsed() < self.patience,
                 "{missing:?} did not show up in:\n{screen}"
             );
             tokio::time::sleep(Duration::from_millis(100)).await;

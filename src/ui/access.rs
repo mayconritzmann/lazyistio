@@ -21,12 +21,7 @@ pub(super) fn access_view(app: &App, max: usize) -> TableView {
     let Some(w) = &app.selected_workload else {
         return (Vec::new(), Vec::new(), None, Vec::new());
     };
-    if w.is_waypoint() {
-        return only(hint(
-            "this pod is a waypoint: its policies are not shown here yet",
-        ));
-    }
-    if app.is_ambient(w) {
+    if app.has_ways(w) {
         return ambient_view(app, w, max);
     }
     if !app.as_peer(w).in_mesh {

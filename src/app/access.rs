@@ -61,7 +61,14 @@ impl App {
         let ((policies, _), (peer_auth, _)) = (self.authz.value()?, self.peer_auth.value()?);
         let root = &self.profile.root_namespace;
         let accepts = mtls::accepts(peer_auth, &w.namespace, &w.labels, root);
-        let mut report = ambient::report(policies, &self.as_peer(w), self.ambient.value()?, root);
+        let ev = self.ambient.value()?;
+        let mut report = match w.gateway_name().filter(|_| w.is_waypoint()) {
+            Some(name) => {
+                let id = (w.namespace.clone(), name.to_string());
+                ambient::waypoint_report(policies, &id, ev, root)
+            }
+            None => ambient::report(policies, &self.as_peer(w), ev, root),
+        };
         for section in &mut report.sections {
             section.applied.rows.retain(|r| self.passes_filter(&r.row));
         }
@@ -73,7 +80,7 @@ impl App {
         let ambient = self
             .selected_workload
             .as_ref()
-            .is_some_and(|w| self.is_ambient(w));
+            .is_some_and(|w| self.has_ways(w));
         if ambient {
             let sections = self
                 .ambient_report()
@@ -129,7 +136,7 @@ impl App {
 
     fn listed(&self, kind: &str, namespace: &str, name: &str) -> Option<IstioResource> {
         let same =
-            |r: &&IstioResource| r.kind == kind && r.namespace == namespace && r.name == name;
+            |r: &&IstioResource| r.api_kind() == kind && r.namespace == namespace && r.name == name;
         self.resources.iter().find(same).cloned()
     }
 
@@ -185,7 +192,7 @@ impl App {
 
     /// What was found about a resource, once `:analyze` ran.
     pub fn findings(&self, r: &IstioResource) -> Vec<&AnalyzeMessage> {
-        let about = (r.kind.as_str(), r.namespace.as_str(), r.name.as_str());
+        let about = (r.api_kind(), r.namespace.as_str(), r.name.as_str());
         self.analyze
             .value()
             .into_iter()

@@ -472,8 +472,18 @@ pub struct Evidence {
     pub unread_gateways: BTreeSet<String>,
     /// Policies of the namespaces of the waypoints, when they are others.
     pub waypoint_policies: Vec<AuthzPolicy>,
+    /// What a waypoint serves, when the pod is one.
+    pub served: Vec<Served>,
     /// What could not be read.
     pub missing: Vec<String>,
+}
+
+/// A Service or a ServiceEntry whose traffic goes through a waypoint.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Served {
+    /// `Service` or `ServiceEntry`, as `targetRefs` name them.
+    pub kind: &'static str,
+    pub id: Ref,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -539,6 +549,20 @@ pub fn choose(ev: &Evidence, own: &Labels, ns: &str, service: bool) -> Choice {
     }
 }
 
+/// Waypoints in use for the Services of the pod.
+pub fn waypoints_of(ev: &Evidence, ns: &str) -> BTreeSet<Ref> {
+    let chosen = ev
+        .services
+        .iter()
+        .map(|(_, labels)| choose(ev, labels, ns, true));
+    chosen
+        .filter_map(|c| match c {
+            Choice::Ready(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether ingress gateways go through the waypoint of a Service. By default
 /// they call its pods themselves, as sidecars always do.
 pub fn ingress_uses_waypoint(own: &Labels, ns_labels: &Labels) -> bool {
@@ -557,6 +581,8 @@ pub enum Way {
         service: Option<Ref>,
     },
     Direct,
+    /// Seen from the waypoint: to any of these.
+    Serves(Vec<Served>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -635,6 +661,39 @@ pub fn report(policies: &[AuthzPolicy], pod: &Peer, ev: &Evidence, root: &str) -
     out
 }
 
+/// Who a waypoint lets through to each of the things it serves. The ones that
+/// have the same policies are together.
+pub fn waypoint_report(
+    policies: &[AuthzPolicy],
+    id: &Ref,
+    ev: &Evidence,
+    root: &str,
+) -> AmbientReport {
+    let all = || policies.iter().chain(&ev.waypoint_policies);
+    let mut groups: BTreeMap<Vec<Ref>, Vec<Served>> = BTreeMap::new();
+    for s in &ev.served {
+        let own = all().filter(|p| attached(p, id, Some((s.kind, &s.id)), root));
+        let own = own.map(|p| (p.namespace.clone(), p.name.clone())).collect();
+        groups.entry(own).or_default().push(s.clone());
+    }
+    let mut groups: Vec<Vec<Served>> = groups.into_values().collect();
+    // Those with something of their own first, and then the rest.
+    groups.sort_by_key(|g| g.len());
+    let sections = groups.into_iter().map(|group| {
+        let first = &group[0];
+        let applied = applied_by(all(), id, Some((first.kind, &first.id)), root);
+        Section {
+            applied,
+            way: Way::Serves(group),
+            waypoint_gets_in: None,
+        }
+    });
+    AmbientReport {
+        sections: sections.collect(),
+        ..Default::default()
+    }
+}
+
 /// Whether ztunnel takes callers that are none of these waypoints.
 fn lets_others_in(direct: &Applied, waypoints: &BTreeSet<Ref>) -> bool {
     direct.rows.iter().any(|r| {
@@ -670,9 +729,16 @@ fn target_refs(p: &AuthzPolicy) -> Vec<(&str, &str)> {
 /// Whether a waypoint applies a policy to what is sent to `service`, or to the
 /// IP of a pod.
 fn is_attached_to(p: &AuthzPolicy, id: &Ref, service: Option<&Ref>, root: &str) -> bool {
+    attached(p, id, service.map(|s| ("Service", s)), root)
+}
+
+/// The same for anything a waypoint serves, by its kind.
+fn attached(p: &AuthzPolicy, id: &Ref, target: Option<(&str, &Ref)>, root: &str) -> bool {
     target_refs(p).into_iter().any(|(kind, name)| match kind {
         "Gateway" => p.namespace == id.0 && name == id.1,
-        "Service" => service.is_some_and(|(ns, s)| p.namespace == *ns && name == s),
+        "Service" | "ServiceEntry" => {
+            target.is_some_and(|(k, (ns, n))| k == kind && p.namespace == *ns && name == n)
+        }
         "GatewayClass" => p.namespace == root && name == WAYPOINT_CLASS,
         _ => false,
     })
@@ -685,8 +751,17 @@ fn waypoint<'a>(
     service: Option<&Ref>,
     root: &str,
 ) -> Applied {
+    applied_by(policies, id, service.map(|s| ("Service", s)), root)
+}
+
+fn applied_by<'a>(
+    policies: impl Iterator<Item = &'a AuthzPolicy>,
+    id: &Ref,
+    target: Option<(&str, &Ref)>,
+    root: &str,
+) -> Applied {
     let (dry, mine): (Vec<_>, Vec<_>) = policies
-        .filter(|p| is_attached_to(p, id, service, root))
+        .filter(|p| attached(p, id, target, root))
         .partition(|p| p.dry_run);
     let report = access::callers_of(&mine, true, true);
     let audit = report.audit.into_iter().map(|id| (id, "AUDIT".to_string()));
@@ -1246,5 +1321,56 @@ mod tests {
             "DENY" => assert!(matches!(decide(None), Decision::Depends(_))),
             _ => assert_eq!(decide(None), expected),
         }
+    }
+
+    #[test]
+    fn a_waypoint_tells_who_gets_to_what_it_serves() {
+        let to = |kind: &str, name: &str| {
+            json!({"action": "ALLOW", "targetRefs": [{"kind": kind, "name": name}],
+                "rules": [{"from": [{"source": {"namespaces": [name]}}]}]})
+        };
+        let policies = [
+            policy("web", to("Service", "web")),
+            policy("out", to("ServiceEntry", "outside")),
+            // Of another waypoint, and of ztunnel.
+            policy("other", to("Gateway", "other")),
+            policy("l4", json!({"rules": [{}]})),
+        ];
+        let served = |kind, name: &str| Served {
+            kind,
+            id: ("default".into(), name.into()),
+        };
+        let ev = Evidence {
+            served: vec![
+                served("Service", "a"),
+                served("Service", "b"),
+                served("Service", "outside"),
+                served("Service", "web"),
+                served("ServiceEntry", "outside"),
+            ],
+            ..Default::default()
+        };
+        let id = ("default".to_string(), "waypoint".to_string());
+        let report = waypoint_report(&policies, &id, &ev, ROOT);
+        let found: Vec<(usize, Vec<&str>)> = report
+            .sections
+            .iter()
+            .map(|s| {
+                let Way::Serves(all) = &s.way else { panic!() };
+                (
+                    all.len(),
+                    s.applied.rows.iter().map(|r| r.row.from.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(found.len(), 3);
+        assert_eq!((found[0].0, found[1].0), (1, 1));
+        assert!(
+            found
+                .iter()
+                .any(|(_, rows)| rows.iter().any(|r| r.contains("web")))
+        );
+        // The other three have no policy: everyone gets through.
+        assert_eq!((found[2].0, found[2].1.len()), (3, 1), "{found:?}");
     }
 }

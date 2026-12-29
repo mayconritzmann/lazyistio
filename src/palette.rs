@@ -3,14 +3,20 @@
 use crate::mesh::explain;
 
 /// Istio kinds as `(tag, kind, other names)`, in display order.
-pub const KINDS: [(&str, &str, &[&str]); 8] = [
+pub const KINDS: [(&str, &str, &[&str]); 14] = [
+    ("HR", "HTTPRoute", &["httproutes"]),
+    ("GR", "GRPCRoute", &["grpcroutes"]),
     ("VS", "VirtualService", &["virtualservices"]),
     ("DR", "DestinationRule", &["destinationrules"]),
     ("GW", "Gateway", &["gateways", "gtw"]),
+    ("KG", "KubernetesGateway", &["kubernetesgateways", "kgw"]),
     ("SE", "ServiceEntry", &["serviceentries"]),
     ("AP", "AuthorizationPolicy", &["authorizationpolicies"]),
     ("PA", "PeerAuthentication", &["peerauthentications"]),
+    ("RA", "RequestAuthentication", &["requestauthentications"]),
     ("SC", "Sidecar", &["sidecars"]),
+    ("TM", "Telemetry", &["telemetries"]),
+    ("WP", "WasmPlugin", &["wasmplugins"]),
     ("EF", "EnvoyFilter", &["envoyfilters"]),
 ];
 

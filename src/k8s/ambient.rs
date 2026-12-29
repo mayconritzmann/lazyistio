@@ -1,16 +1,17 @@
 //! Gathers what [`crate::mesh::ambient`] needs about a pod in ambient mode.
 
 use super::pods::{WorkloadInfo, pods_anywhere, proxy_container_image, proxy_version_from_image};
-use super::resources::{fetch_dynamic_crd_objects, list_kind, list_kind_in, to_map};
-use crate::mesh::ambient::{Evidence, Labels, WaypointGateway, wanted_waypoint};
+use super::proxy::fetch_cluster_names;
+use super::resources::{GATEWAY_API, fetch_dynamic_crd_objects, list_kind, list_kind_in, to_map};
+use crate::mesh::ambient::{Evidence, Labels, Served, WaypointGateway, wanted_waypoint};
 use crate::mesh::authz::AuthzPolicy;
+use crate::mesh::envoy::parse_cluster_name;
 use crate::mesh::inbound::services_of;
 use k8s_openapi::api::core::v1::{Namespace, PodSpec, Service};
 use kube::Client;
 use kube::api::{Api, ListParams};
 use std::collections::{BTreeMap, BTreeSet};
-
-const GATEWAY_API: &str = "gateway.networking.k8s.io";
+use std::time::Duration;
 
 /// Lookups are independent: one that fails is recorded, and the others still
 /// count. Policies of the namespace of the pod and of `root` are not read here.
@@ -99,6 +100,112 @@ pub async fn gather_ambient(
         }
     }
     ev.missing = missing;
+    ev
+}
+
+/// What a waypoint serves, from its own Envoy, and the policies of those places.
+pub async fn gather_waypoint(
+    client: Client,
+    pod: WorkloadInfo,
+    admin_port: u16,
+    root: String,
+) -> Evidence {
+    let mut ev = Evidence::default();
+    let ns = pod.namespace.as_str();
+    let names = fetch_cluster_names(client.clone(), ns, &pod.name, admin_port);
+    let names = match tokio::time::timeout(Duration::from_secs(30), names).await {
+        Ok(Ok(names)) => names,
+        Ok(Err(e)) => {
+            ev.missing.push(format!("what this waypoint serves: {e:#}"));
+            return ev;
+        }
+        Err(_) => {
+            let why = "what this waypoint serves: its Envoy did not respond within 30s";
+            ev.missing.push(why.to_string());
+            return ev;
+        }
+    };
+    let hosts: BTreeSet<String> = names
+        .iter()
+        .filter(|n| n.starts_with("inbound-vip|"))
+        .filter_map(|n| Some(parse_cluster_name(n)?.fqdn))
+        .collect();
+    let mut entries = BTreeSet::new();
+    for host in hosts {
+        let labels: Vec<&str> = host.split('.').collect();
+        match labels[..] {
+            [name, ns, "svc", ..] => ev.served.push(Served {
+                kind: "Service",
+                id: (ns.to_string(), name.to_string()),
+            }),
+            _ => {
+                entries.insert(host);
+            }
+        }
+    }
+    let places: BTreeSet<String> = ev
+        .served
+        .iter()
+        .map(|s| s.id.0.clone())
+        .chain([ns.to_string()])
+        .collect();
+    let others = places.iter().filter(|p| **p != ns && **p != root);
+    let (policies, found) = tokio::join!(
+        futures::future::join_all(others.map(|p| list_kind(
+            &client,
+            p,
+            "security.istio.io",
+            "AuthorizationPolicy",
+            "authorizationpolicies",
+        ))),
+        futures::future::join_all(places.iter().filter(|_| !entries.is_empty()).map(|p| {
+            list_kind(
+                &client,
+                p,
+                "networking.istio.io",
+                "ServiceEntry",
+                "serviceentries",
+            )
+        })),
+    );
+    for list in policies {
+        match list {
+            Ok(items) => ev
+                .waypoint_policies
+                .extend(items.iter().map(AuthzPolicy::from_manifest)),
+            Err(e) => ev.missing.push(format!("policies of what it serves: {e}")),
+        }
+    }
+    for list in found {
+        let items = match list {
+            Ok(items) => items,
+            Err(e) => {
+                ev.missing.push(format!("ServiceEntries: {e}"));
+                continue;
+            }
+        };
+        for item in items {
+            let text = |key: &str| {
+                item["metadata"][key]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let mut hosts = item["spec"]["hosts"].as_array().into_iter().flatten();
+            let before = entries.len();
+            let own: Vec<&str> = hosts.by_ref().filter_map(|h| h.as_str()).collect();
+            entries.retain(|e| !own.contains(&e.as_str()));
+            if entries.len() < before {
+                ev.served.push(Served {
+                    kind: "ServiceEntry",
+                    id: (text("namespace"), text("name")),
+                });
+            }
+        }
+    }
+    for host in entries {
+        ev.missing.push(format!("the ServiceEntry of {host}"));
+    }
     ev
 }
 

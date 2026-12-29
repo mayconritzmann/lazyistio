@@ -3,12 +3,12 @@
 
 use super::access::{Columns, NO_EFFECT, access_lines, boxes, mark, warning};
 use super::detail::home_namespace;
-use super::text::{Lines, TableView, bold, cell, error_line, fg, hint, wrap_line};
+use super::text::{Lines, TableView, bold, cell, error_line, fg, hint, short_resource, wrap_line};
 use super::theme;
 use crate::app::App;
 use crate::k8s::{DataPlane, WorkloadInfo};
 use crate::mesh::access::{Effect, Report};
-use crate::mesh::ambient::{AmbientReport, Note, NotedRow, Section, Unusable, Way};
+use crate::mesh::ambient::{AmbientReport, Note, NotedRow, Section, Served, Unusable, Way};
 use crate::mesh::authz::Verdict;
 use crate::mesh::inbound::Ref;
 use crate::mesh::mtls::{Accepts, Mode};
@@ -25,8 +25,21 @@ pub(super) fn ambient_view(app: &App, w: &WorkloadInfo, max: usize) -> TableView
     };
     let mut head = Vec::new();
     let mut say = |line: Line<'static>| head.extend(wrap_line(line, max));
-    enforcers(&report, ev.ztunnel_version.as_deref(), &mut say);
-    accepted(&accepts, &mut say);
+    if w.is_waypoint() {
+        say(hint(
+            "it enforces HTTP for what it serves; each pod also has ztunnel",
+        ));
+        if ev.served.is_empty() && ev.missing.is_empty() {
+            say(warning(
+                "it serves nothing: no Service or namespace has the label istio.io/use-waypoint \
+                 with its name"
+                    .to_string(),
+            ));
+        }
+    } else {
+        enforcers(&report, ev.ztunnel_version.as_deref(), &mut say);
+        accepted(&accepts, &mut say);
+    }
     if app.data_plane(w) == DataPlane::Pending {
         say(warning(
             "the pod is not fully enrolled yet: this is what will be enforced".to_string(),
@@ -38,7 +51,7 @@ pub(super) fn ambient_view(app: &App, w: &WorkloadInfo, max: usize) -> TableView
     for m in missing.chain(policies).chain(peer_auth) {
         say(warning(format!("incomplete result: {m}")));
     }
-    let through = |s: &Section| s.way != Way::Direct;
+    let through = |s: &Section| matches!(s.way, Way::Waypoint { .. });
     if report.sections.iter().any(through) {
         let gateways = if report.ingress_skips.is_empty() {
             ""
@@ -80,7 +93,10 @@ pub(super) fn ambient_view(app: &App, w: &WorkloadInfo, max: usize) -> TableView
         if !body.is_empty() {
             body.push(Line::default());
         }
-        body.push(Line::from(bold(capitalized(&way(section)), theme::BLUE)));
+        body.push(Line::from(bold(
+            capitalized(&way(section, home_namespace(app))),
+            theme::BLUE,
+        )));
         match section.waypoint_gets_in {
             Some(Verdict::Denied) => body.push(warning(
                 "ztunnel refuses the waypoint: nothing below gets through".to_string(),
@@ -112,7 +128,7 @@ fn enforcers(report: &AmbientReport, version: Option<&str>, say: &mut dyn FnMut(
         .iter()
         .filter_map(|s| match &s.way {
             Way::Waypoint { id, .. } => Some(id),
-            Way::Direct => None,
+            Way::Direct | Way::Serves(_) => None,
         })
         .collect();
     waypoints.dedup();
@@ -203,7 +219,7 @@ fn without_effect(report: &AmbientReport) -> Vec<String> {
     out
 }
 
-fn way(section: &Section) -> String {
+fn way(section: &Section, home: &str) -> String {
     match &section.way {
         Way::Waypoint {
             id: (ns, name),
@@ -214,6 +230,15 @@ fn way(section: &Section) -> String {
             service: None,
         } => format!("through waypoint {ns}/{name}, to the IP of the pod"),
         Way::Direct => "straight to the pod, by ztunnel".to_string(),
+        Way::Serves(all) => {
+            let name = |s: &Served| format!("{} {}", s.kind, short_resource(&s.id, home));
+            let some: Vec<String> = all.iter().take(3).map(name).collect();
+            let more = match all.len() - some.len() {
+                0 => String::new(),
+                n => format!(" and {n} others"),
+            };
+            format!("to {}{more}", some.join(", "))
+        }
     }
 }
 
@@ -277,7 +302,7 @@ pub(super) fn ambient_lines(app: &App, report: &AmbientReport, at: usize) -> Lin
             2,
             Line::from(vec![
                 fg(cell("way", 9), theme::GRAY),
-                Span::raw(way(section)),
+                Span::raw(way(section, home_namespace(app))),
             ]),
         );
         return lines;

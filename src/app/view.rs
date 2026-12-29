@@ -18,12 +18,12 @@ pub(super) fn has_text(text: &str, filter: &str) -> bool {
 /// Names of `home` also count the way they are shown.
 pub(super) fn route_has_text(r: &RouteRow, filter: &str, home: &str) -> bool {
     let destinations = envoy::destinations(&r.route);
-    let source = r.route.virtual_service.as_ref();
+    let source = r.route.source.as_ref();
     has_text(&r.vhost, filter)
         || has_text(&envoy::short_vhost(&r.vhost, home), filter)
         || has_text(&r.route.match_, filter)
         || destinations.iter().any(|d| has_text(&d.cluster, filter))
-        || source.is_some_and(|(_, vs)| has_text(vs, filter))
+        || source.is_some_and(|s| has_text(&s.id.1, filter))
 }
 
 /// How an endpoint of another cluster is reached.
@@ -265,6 +265,11 @@ impl App {
     /// Whether ztunnel carries the traffic of this pod, or is about to.
     pub fn is_ambient(&self, w: &WorkloadInfo) -> bool {
         matches!(self.data_plane(w), DataPlane::Ambient | DataPlane::Pending)
+    }
+
+    /// Whether its Access tab has a section for each way in, or out.
+    pub fn has_ways(&self, w: &WorkloadInfo) -> bool {
+        self.is_ambient(w) || w.is_waypoint()
     }
 
     pub fn as_peer(&self, w: &WorkloadInfo) -> Peer {

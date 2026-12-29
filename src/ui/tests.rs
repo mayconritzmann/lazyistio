@@ -613,6 +613,7 @@ fn app_with_canary() -> App {
             services: vec!["cart-service".into()],
             problems: vec![],
             east_west: vec![],
+            ambient: None,
             gateway_routes: vec![inbound::GatewayRoutes {
                 gateway: ("edge".into(), "public".into()),
                 pod: ("istio-ingress".into(), "ingress-7d4-abcde".into()),
@@ -621,7 +622,7 @@ fn app_with_canary() -> App {
                 {"port": {"number": 80, "name": "web", "protocol": "HTTP"}, "hosts": ["*"]}]}})),
             }],
             entries: vec![inbound::Entry {
-                virtual_service: own_ref.clone(),
+                source: envoy::Source::virtual_service(own_ref.clone()),
                 hosts: vec!["cart-service.services.example.com".into()],
                 mesh: true,
                 http: true,
@@ -631,7 +632,10 @@ fn app_with_canary() -> App {
                         gateway: ("edge".into(), "public".into()),
                         routes: Ok((
                             ("istio-ingress".into(), "ingress-7d4-abcde".into()),
-                            inbound::rows_from(&gateway, &own_ref),
+                            inbound::rows_from(
+                                &gateway,
+                                &envoy::Source::virtual_service(own_ref.clone()),
+                            ),
                         )),
                     },
                     GatewayEntry {
@@ -700,7 +704,7 @@ async fn inbound_side_is_plain_when_nothing_was_configured() {
         .push("VirtualServices in istio-system: forbidden".into());
     let screen = draw(&mut app, 120, 36);
     row(&screen, "▲ results may be incomplete");
-    row(&screen, "no VirtualService in default or istio-system");
+    row(&screen, "no VirtualService or HTTPRoute in default");
     row(&screen, "When another pod calls cart-service");
     app.inbound = Loaded::default();
     row(&draw(&mut app, 120, 36), "resolving services");
@@ -3922,10 +3926,7 @@ async fn pods_whose_policies_are_not_enforced_or_not_covered() {
         "gateway.istio.io/managed".into(),
         "istio.io-mesh-controller".into(),
     );
-    row(
-        &draw(&mut app, 180, 50),
-        "this pod is a waypoint: its policies are not shown here yet",
-    );
+    row(&draw(&mut app, 180, 50), "it serves nothing: no Service");
 }
 
 #[tokio::test]
@@ -4237,4 +4238,43 @@ async fn ambient_mode_has_no_mode_without_mtls() {
         &draw(&mut app, 180, 50),
         "not supported in ambient mode, and ignored",
     );
+}
+
+#[rstest]
+#[tokio::test]
+async fn access_of_a_waypoint_is_by_what_it_serves(
+    #[values((80, 24), (120, 36), (180, 50))] (w, h): (u16, u16),
+) {
+    let mut app = ambient_app();
+    let pod = app.selected_workload.as_mut().unwrap();
+    pod.labels = [
+        ("gateway.istio.io/managed", "istio.io-mesh-controller"),
+        ("gateway.networking.k8s.io/gateway-name", "waypoint"),
+        ("istio.io/dataplane-mode", "none"),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into();
+    let key = format!("default/{}", pod.name);
+    let served = |kind, name: &str| crate::mesh::ambient::Served {
+        kind,
+        id: ("default".into(), name.into()),
+    };
+    let ev = crate::mesh::ambient::Evidence {
+        served: vec![
+            served("Service", "reviews"),
+            served("ServiceEntry", "outside"),
+        ],
+        ..Default::default()
+    };
+    app.ambient = Loaded::ready(&key, ev);
+    app.peer_auth = Loaded::ready("default", (vec![], None));
+    let policy = AuthzPolicy::from_manifest(&json!({
+        "metadata": {"namespace": "default", "name": "partners"},
+        "spec": {"action": "DENY", "targetRefs": [{"kind": "ServiceEntry", "name": "outside"}],
+            "rules": [{"from": [{"source": {"namespaces": ["guest"]}}]}]}}));
+    app.authz = Loaded::ready("default", (vec![policy], None));
+    app.detail_tab = ACCESS_TAB;
+    let screen = draw(&mut app, w, h);
+    row(&screen, "To ServiceEntry outside");
+    assert!(row(&screen, "guest").contains('✗'), "{screen}");
 }

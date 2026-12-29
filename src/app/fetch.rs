@@ -210,8 +210,10 @@ impl App {
         self.resources_gen += 1;
         let generation = self.resources_gen;
         let client = self.client.clone();
-        let command =
-            format!("kubectl get vs,dr,gw,se,ap,pa,sidecars,envoyfilters -n {ns} -o yaml");
+        let command = format!(
+            "kubectl get httproutes,grpcroutes,vs,dr,gw,gateways.gateway.networking.k8s.io,se,ap,\
+             pa,ra,sidecars,telemetries,wasmplugins,envoyfilters -n {ns} -o yaml"
+        );
         let task = self.spawn_logged(
             (command, false),
             async move { k8s::fetch_istio_resources(client, &ns).await },
@@ -391,13 +393,17 @@ impl App {
         let client = self.client.clone();
         let places = self.profile.route_namespaces(&w.namespace);
         let port = self.profile.envoy_admin_port;
+        let ambient = self.is_ambient(&w).then(|| {
+            let p = &self.profile;
+            (p.istiod_namespace.clone(), p.root_namespace.clone())
+        });
         let command = format!(
             "istioctl experimental describe pod {}.{}",
             w.name, w.namespace
         );
         self.spawn_logged(
             (command, false),
-            async move { Ok(k8s::fetch_inbound(client, w, places, port).await) },
+            async move { Ok(k8s::fetch_inbound(client, w, places, port, ambient).await) },
             |found| (!found.problems.is_empty()).then(|| found.problems.join("; ")),
             move |result| AppEvent::Inbound(ticket, result),
         );
@@ -428,7 +434,7 @@ impl App {
         let Some(w) = self.selected_workload.clone() else {
             return;
         };
-        if !self.is_ambient(&w) {
+        if !self.has_ways(&w) {
             return;
         }
         let key = format!("{}/{}", w.namespace, w.name);
@@ -438,6 +444,23 @@ impl App {
         let client = self.client.clone();
         let istiod = self.profile.istiod_namespace.clone();
         let root = self.profile.root_namespace.clone();
+        if w.is_waypoint() {
+            let port = self.profile.envoy_admin_port;
+            let command = format!(
+                "istioctl waypoint status {} -n {ns}; istioctl proxy-config clusters {}.{ns}; \
+                 kubectl get ap,se -A -o yaml",
+                w.gateway_name().unwrap_or("waypoint"),
+                w.name,
+                ns = w.namespace
+            );
+            self.spawn_logged(
+                (command, false),
+                async move { Ok(k8s::gather_waypoint(client, w, port, root).await) },
+                |ev| (!ev.missing.is_empty()).then(|| ev.missing.join("; ")),
+                move |result| AppEvent::Ambient(ticket, result),
+            );
+            return;
+        }
         let command = format!(
             "kubectl get ns {ns} --show-labels; kubectl get svc,gtw -n {ns} -o yaml; \
              kubectl get gatewayclass --show-labels; kubectl get pods -A -l app=ztunnel -o wide",

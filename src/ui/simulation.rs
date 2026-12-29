@@ -2,7 +2,7 @@
 
 use super::detail::home_namespace;
 use super::routes::{envoy_answer, health_span, known_health, missing};
-use super::text::{Lines, bold, cell, fg, heading, hint, short_resource, width};
+use super::text::{Lines, bold, cell, fg, heading, hint, source_label, width};
 use super::theme;
 use crate::app::{App, Gate, Place, Reach, Remote, Simulation};
 use crate::mesh::authz::Decision;
@@ -729,8 +729,8 @@ fn push_route(text: &mut Lines, r: &Resolution, home: &str) {
         text.push(hint(format!("  {} more after it, not reached", r.skipped)));
     }
     if let Outcome::Route(row) = &r.outcome {
-        if let Some(vs) = &row.route.virtual_service {
-            let source = fg(format!("VS/{}", short_resource(vs, home)), theme::PURPLE);
+        if let Some(source) = &row.route.source {
+            let source = fg(source_label(source, home), theme::PURPLE);
             text.push(Line::from(vec![fg("  defined by ", theme::GRAY), source]));
         }
         if let Some(what) = &r.unknown_rewrite {
