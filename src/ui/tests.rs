@@ -781,6 +781,19 @@ async fn config_dump_failure_is_reported_in_every_envoy_tab() {
 }
 
 #[tokio::test]
+async fn logs_that_failed_are_loading_again_after_a_refresh() {
+    let mut app = app();
+    app.detail_tab = LOGS_TAB;
+    app.logs = None;
+    app.logs_err = Some("pods is forbidden".into());
+    row(&draw(&mut app, 120, 36), "pods is forbidden");
+    app.refresh_detail();
+    let screen = draw(&mut app, 120, 36);
+    row(&screen, "loading istio-proxy logs");
+    assert!(!screen.contains("forbidden"), "{screen}");
+}
+
+#[tokio::test]
 async fn logs_take_one_row_per_request() {
     let mut app = app();
     app.detail_tab = LOGS_TAB;

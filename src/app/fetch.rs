@@ -111,6 +111,7 @@ impl App {
         self.analysis.due = self.analyze_ns.take().is_some();
         self.logs_for = None;
         self.logs = None;
+        self.logs_err = None;
         self.authz_ns = None;
         self.peer_auth_ns = None;
         self.inbound_for = None;
