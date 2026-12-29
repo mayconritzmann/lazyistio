@@ -283,10 +283,10 @@ impl App {
         let route = if s.through_gateway {
             let entrance = self
                 .inbound
-                .as_ref()
+                .value()
                 .and_then(|found| self.through_east_west(found, &s.request, &home));
             entrance.or_else(|| {
-                self.inbound.as_ref().map(|found| {
+                self.inbound.value().map(|found| {
                     let tried = found
                         .gateway_routes
                         .iter()

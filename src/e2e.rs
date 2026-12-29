@@ -4,7 +4,7 @@
 //! They need the lab, `lab/up.sh`, and run with `cargo test e2e -- --ignored`.
 //! `ISTIO_VERSION`, when set, is the version that has to show.
 
-use crate::app::App;
+use crate::app::{App, Loaded};
 use crate::k8s;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -206,8 +206,9 @@ async fn the_mesh_is_recognized() {
 #[ignore = "requires the lab"]
 async fn the_sync_state_comes_from_istiod_or_istioctl() {
     let mut app = Lazyistio::start().await;
+    app.see(&["● SYNCED"]).await;
     app.app.istioctl = false;
-    app.app.proxy_status.clear();
+    app.app.sync = Loaded::default();
     app.press("r");
     app.see(&["≈ istioctl proxy-status -n default"]).await;
     let screen = app.see(&["● SYNCED"]).await;

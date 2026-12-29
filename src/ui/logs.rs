@@ -4,17 +4,17 @@ use super::detail::home_namespace;
 use super::text::{bold, cell, error_line, fg, hint, truncate};
 use super::theme;
 use crate::app::App;
+use crate::app::State;
 use crate::mesh::envoy;
 use crate::mesh::{explain, observability};
 use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 
 pub(super) fn logs_body(app: &App, max: usize) -> Vec<Line<'static>> {
-    if let Some(err) = &app.logs_err {
-        return vec![error_line(err)];
-    }
-    let Some(logs) = &app.logs else {
-        return vec![hint("loading istio-proxy logs…")];
+    let logs = match app.logs.state() {
+        State::Ready(logs) => logs,
+        State::Failed(error) => return vec![error_line(error)],
+        State::Idle | State::Loading => return vec![hint("loading istio-proxy logs…")],
     };
     if logs.trim().is_empty() {
         return vec![hint("no istio-proxy log entries yet")];

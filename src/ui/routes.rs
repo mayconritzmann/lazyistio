@@ -68,7 +68,7 @@ pub(super) fn leads_here(app: &App, cluster: &str) -> bool {
         return false;
     };
     let mut endpoints = app.envoy.iter().flat_map(|e| &e.endpoints);
-    let services = app.inbound.as_ref().map_or(&[][..], |i| &i.services);
+    let services = app.inbound.value().map_or(&[][..], |i| &i.services);
     endpoints.any(|e| e.cluster == cluster && e.address == w.ip)
         || inbound::reaches_all(cluster, &w.namespace, services)
 }
@@ -76,7 +76,7 @@ pub(super) fn leads_here(app: &App, cluster: &str) -> bool {
 /// What the Inbound side has to say besides its rows.
 pub(super) fn inbound_notes(app: &App) -> Lines {
     let home = home_namespace(app);
-    let Some(found) = &app.inbound else {
+    let Some(found) = app.inbound.value() else {
         return vec![hint("resolving services, VirtualServices and gateways…")];
     };
     let warn = |what: String| Line::from(fg(format!("▲ {what}"), theme::YELLOW));
@@ -318,7 +318,7 @@ pub(super) fn routes_view(app: &App, max: usize) -> TableView {
             Origin::Gateway { gateway, .. } => {
                 let scenario = app
                     .inbound
-                    .as_ref()
+                    .value()
                     .and_then(|i| i.scenario(gateway, &r.config));
                 scenario.is_some_and(|s| s.is_for_mesh())
             }
@@ -547,7 +547,7 @@ pub(super) fn path_lines(
     let mutual = match item.from {
         Origin::Gateway { gateway, .. } => app
             .inbound
-            .as_ref()
+            .value()
             .and_then(|i| i.scenario(gateway, &r.config))
             .is_some_and(|s| s.is_for_mesh()),
         _ => false,

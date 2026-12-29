@@ -34,7 +34,7 @@ impl App {
     /// what it accepts. `None` until it is all loaded.
     pub fn access_report(&self) -> Option<(Report, Accepts)> {
         let w = self.selected_workload.as_ref()?;
-        let (policies, (peer_auth, _)) = (self.authz_policies.as_ref()?, self.peer_auth.as_ref()?);
+        let ((policies, _), (peer_auth, _)) = (self.authz.value()?, self.peer_auth.value()?);
         let root = &self.profile.root_namespace;
         let accepts = mtls::accepts(peer_auth, &w.namespace, &w.labels, root);
         let mut report = access::who_can_call(
@@ -64,7 +64,7 @@ impl App {
         let Some((id, _)) = rule else {
             return;
         };
-        let policies = self.authz_policies.iter().flatten();
+        let policies = self.authz.value().into_iter().flat_map(|(all, _)| all);
         let Some(p) = policies
             .into_iter()
             .find(|p| format!("{}/{}", p.namespace, p.name) == id)
@@ -109,7 +109,7 @@ impl App {
     /// Messages that pass the filter.
     pub fn visible_messages(&self) -> Vec<&AnalyzeMessage> {
         let filter = &self.filters.analysis;
-        let all = self.analyze.iter().flatten();
+        let all = self.analyze.value().into_iter().flatten();
         all.filter(|m| {
             [&m.code, &m.message, m.resource.as_deref().unwrap_or("")]
                 .iter()
@@ -143,7 +143,8 @@ impl App {
     pub fn findings(&self, r: &IstioResource) -> Vec<&AnalyzeMessage> {
         let about = (r.kind.as_str(), r.namespace.as_str(), r.name.as_str());
         self.analyze
-            .iter()
+            .value()
+            .into_iter()
             .flatten()
             .filter(|m| m.about() == Some(about))
             .collect()
@@ -154,7 +155,8 @@ impl App {
         let mut out = HashMap::new();
         for m in self
             .analyze
-            .iter()
+            .value()
+            .into_iter()
             .flatten()
             .filter(|m| m.severity != Severity::Info)
         {

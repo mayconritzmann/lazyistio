@@ -20,16 +20,13 @@ impl App {
         self.envoy_err = None;
         self.routes_cursor = 0;
         self.inbound_cursor = 0;
-        self.inbound = None;
-        self.inbound_for = None;
+        self.inbound.clear();
         self.filters.routes.clear();
         self.filters.pushed.clear();
         self.pushed_cursor = 0;
         self.pushed_kind = None;
         self.open_pushed = None;
-        self.logs = None;
-        self.logs_err = None;
-        self.logs_for = None;
+        self.logs.clear();
         self.logs_cursor = None;
         self.request = None;
         self.simulation = None;

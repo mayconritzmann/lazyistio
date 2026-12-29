@@ -8,6 +8,7 @@ mod fetch;
 mod gateways;
 mod help;
 mod keys;
+mod loaded;
 mod open;
 mod settings;
 mod simulate;
@@ -23,6 +24,7 @@ pub use help::Help;
 pub use help::page_of;
 #[cfg(test)]
 pub use help::{PAGES, Page};
+pub use loaded::{Loaded, State};
 pub use simulate::{Gate, Reach, Simulation};
 pub use view::{Place, Remote};
 pub use whereis::{RegistryReading, WhereIs};
@@ -207,18 +209,13 @@ pub struct App {
     pub inbound_cursor: usize,
     /// Routes shows what comes in instead of what goes out.
     pub show_inbound: bool,
-    /// How traffic reaches the selected workload. `None` while loading.
-    pub inbound: Option<Inbound>,
-    pub inbound_for: Option<String>,
+    /// How traffic reaches the selected workload.
+    pub inbound: Loaded<Inbound>,
     pub analysis: Analysis,
-    /// `istioctl analyze` messages for the selected namespace. `None` until it
-    /// is asked for and done.
-    pub analyze: Option<Vec<AnalyzeMessage>>,
-    pub analyze_ns: Option<String>,
-    pub analyze_err: Option<String>,
-    pub logs: Option<String>,
-    pub logs_for: Option<String>,
-    pub logs_err: Option<String>,
+    /// `istioctl analyze` messages for the selected namespace, once asked for.
+    pub analyze: Loaded<Vec<AnalyzeMessage>>,
+    /// Recent log lines of the sidecar.
+    pub logs: Loaded<String>,
     /// Selected log line; `None` follows the newest one.
     pub logs_cursor: Option<usize>,
     /// The log line open in the detail view, on top of the Logs tab.
@@ -227,24 +224,17 @@ pub struct App {
     /// Active tab of the request view: 0 Diagnosis, 1 Full line.
     pub request_tab: usize,
     request_id: u64,
-    /// AuthorizationPolicies affecting the open workload (Access).
-    /// `None` until they are loaded.
-    pub authz_policies: Option<Vec<AuthzPolicy>>,
-    /// Why `authz_policies` is incomplete, if it is.
-    pub authz_missing: Option<String>,
-    /// PeerAuthentications affecting the selected workload (mTLS), and why
-    /// some are missing. `None` until they are loaded.
-    pub peer_auth: Option<(Vec<serde_json::Value>, Option<String>)>,
-    pub peer_auth_ns: Option<String>,
+    /// AuthorizationPolicies affecting the open workload (Access), and why
+    /// some are missing, if so.
+    pub authz: Loaded<(Vec<AuthzPolicy>, Option<String>)>,
+    /// Same for PeerAuthentications (mTLS).
+    pub peer_auth: Loaded<(Vec<serde_json::Value>, Option<String>)>,
     /// Selected row of the Access tab, among the visible ones.
     pub access_cursor: usize,
     /// Where `selected_resource` was opened from, if not from its panel.
     pub opened_from: Option<OpenedFrom>,
-    pub authz_ns: Option<String>,
-    pub authz_err: Option<String>,
-    pub proxy_status: Vec<ProxyStatus>,
-    pub proxy_status_ns: Option<String>,
-    pub proxy_status_err: Option<String>,
+    /// Whether the proxies of the selected namespace are up to date.
+    pub sync: Loaded<Vec<ProxyStatus>>,
     /// istiod did not answer: ask `istioctl` until the next refresh.
     sync_from_istioctl: bool,
     /// Why the pod watch failed, apart from the fetches.
@@ -316,31 +306,20 @@ impl App {
             routes_cursor: 0,
             inbound_cursor: 0,
             show_inbound: false,
-            inbound: None,
-            inbound_for: None,
-            analyze: None,
-            analyze_ns: None,
-            analyze_err: None,
-            logs: None,
-            logs_for: None,
-            logs_err: None,
+            inbound: Loaded::default(),
+            analyze: Loaded::default(),
+            logs: Loaded::default(),
             logs_cursor: None,
             request: None,
             simulation: None,
             request_tab: 0,
             request_id: 0,
-            authz_policies: None,
-            authz_missing: None,
-            peer_auth: None,
-            peer_auth_ns: None,
+            authz: Loaded::default(),
+            peer_auth: Loaded::default(),
             access_cursor: 0,
             opened_from: None,
             analysis: Analysis::default(),
-            authz_ns: None,
-            authz_err: None,
-            proxy_status: Vec::new(),
-            proxy_status_ns: None,
-            proxy_status_err: None,
+            sync: Loaded::default(),
             sync_from_istioctl: false,
             err: None,
             commands: CommandLog::default(),

@@ -1,5 +1,6 @@
 //! Takes in what the background tasks send.
 
+use super::loaded::Ticket;
 use super::{App, ClusterState, RegistryReading};
 use crate::commands::Outcome;
 use crate::config::Detected;
@@ -46,45 +47,19 @@ pub enum AppEvent {
         pod: String,
         result: anyhow::Result<EnvoyView>,
     },
-    /// `istioctl analyze` output for namespace `ns`. Like the events below, it
-    /// is applied only if that is still what the app is waiting for.
-    Analyze {
-        ns: String,
-        result: anyhow::Result<Vec<AnalyzeMessage>>,
-    },
-    /// Recent istio-proxy (Envoy) log lines of a pod (`namespace/name`).
-    Logs {
-        pod: String,
-        result: anyhow::Result<String>,
-    },
-    /// AuthorizationPolicies affecting namespace `ns` (Access), and why
-    /// some could not be read, if so.
-    Authz {
-        ns: String,
-        result: anyhow::Result<(Vec<AuthzPolicy>, Option<String>)>,
-    },
-    /// What istiod says about the proxies of `ns`, and the replicas that did not
-    /// answer.
-    Sync {
-        ns: String,
-        result: anyhow::Result<(Vec<ProxyStatus>, Vec<String>)>,
-    },
+    // The answers with a ticket are for the `Loaded` of the same name.
+    Analyze(Ticket, anyhow::Result<Vec<AnalyzeMessage>>),
+    Logs(Ticket, anyhow::Result<String>),
+    Authz(Ticket, anyhow::Result<(Vec<AuthzPolicy>, Option<String>)>),
+    /// What istiod says about the proxies, and the replicas that did not answer.
+    Sync(Ticket, anyhow::Result<(Vec<ProxyStatus>, Vec<String>)>),
     /// Same, from `istioctl`.
-    ProxyStatus {
-        ns: String,
-        result: anyhow::Result<Vec<ProxyStatus>>,
-    },
-    /// How traffic reaches a pod (`namespace/name`).
-    Inbound {
-        pod: String,
-        result: anyhow::Result<Inbound>,
-    },
-    /// PeerAuthentications affecting namespace `ns`, and why some could not be
-    /// read, if so.
-    PeerAuth {
-        ns: String,
-        result: anyhow::Result<(Vec<serde_json::Value>, Option<String>)>,
-    },
+    ProxyStatus(Ticket, anyhow::Result<Vec<ProxyStatus>>),
+    Inbound(Ticket, anyhow::Result<Inbound>),
+    PeerAuth(
+        Ticket,
+        anyhow::Result<(Vec<serde_json::Value>, Option<String>)>,
+    ),
     /// What the simulated request meets, matched by `id`.
     Simulated {
         id: u64,
@@ -319,43 +294,21 @@ impl App {
                     }
                 }
             }
-            AppEvent::Analyze { ns, result } => {
-                if self.analyze_ns.as_ref() != Some(&ns) {
-                    return;
-                }
-                match result {
-                    Ok(mut messages) => {
-                        crate::mesh::analyze::sort_by_severity(&mut messages);
-                        self.analyze = Some(messages);
-                        self.analyze_err = None;
-                    }
-                    Err(e) => {
-                        self.analyze = None;
-                        self.analyze_err = Some(format!("{e:#}"));
-                    }
+            AppEvent::Analyze(ticket, result) => {
+                let sorted = result.map(|mut messages| {
+                    crate::mesh::analyze::sort_by_severity(&mut messages);
+                    messages
+                });
+                self.analyze.receive(ticket, sorted);
+            }
+            AppEvent::Logs(ticket, result) => {
+                if self.logs.receive(ticket, result) {
+                    self.logs_cursor = None;
                 }
             }
-            AppEvent::Logs { pod, result } => {
-                if self.logs_for.as_ref() != Some(&pod) {
-                    return;
-                }
-                match result {
-                    Ok(logs) => {
-                        self.logs = Some(logs);
-                        self.logs_err = None;
-                        self.logs_cursor = None;
-                    }
-                    Err(e) => self.logs_err = Some(format!("{e:#}")),
-                }
-            }
-            AppEvent::Inbound { pod, result } => {
-                if self.inbound_for.as_ref() == Some(&pod)
-                    && let Ok(found) = result
-                {
-                    self.inbound = Some(found);
-                    if self.simulating_gateway() {
-                        self.resolve_simulation();
-                    }
+            AppEvent::Inbound(ticket, result) => {
+                if self.inbound.receive(ticket, result) && self.simulating_gateway() {
+                    self.resolve_simulation();
                 }
             }
             AppEvent::Simulated { id, evidence } => self.set_simulation_evidence(id, evidence),
@@ -368,53 +321,23 @@ impl App {
                     request.diagnosis = Some(diagnosis);
                 }
             }
-            AppEvent::Authz { ns, result } => {
-                if self.authz_ns.as_ref() != Some(&ns) {
-                    return;
-                }
-                match result {
-                    Ok((policies, missing)) => {
-                        self.authz_policies = Some(policies);
-                        self.authz_missing = missing;
-                    }
-                    Err(e) => self.authz_err = Some(format!("{e:#}")),
-                }
+            AppEvent::Authz(ticket, result) => {
+                self.authz.receive(ticket, result);
             }
-            AppEvent::PeerAuth { ns, result } => {
-                if self.peer_auth_ns.as_ref() == Some(&ns)
-                    && let Ok(found) = result
-                {
-                    self.peer_auth = Some(found);
-                }
+            AppEvent::PeerAuth(ticket, result) => {
+                self.peer_auth.receive(ticket, result);
             }
-            AppEvent::Sync { ns, result } => {
-                if self.proxy_status_ns.as_ref() != Some(&ns) {
-                    return;
-                }
-                if result.is_err() && self.istioctl {
+            AppEvent::Sync(ticket, result) => {
+                if result.is_err() && self.istioctl && self.sync.is_waiting_for(ticket) {
                     self.sync_from_istioctl = true;
-                    self.spawn_istioctl_sync_fetch(ns);
+                    self.spawn_istioctl_sync_fetch(ticket);
                     return;
                 }
-                self.set_sync(result.map(|(proxies, _)| proxies));
+                self.sync
+                    .receive(ticket, result.map(|(proxies, _)| proxies));
             }
-            AppEvent::ProxyStatus { ns, result } => {
-                if self.proxy_status_ns.as_ref() == Some(&ns) {
-                    self.set_sync(result);
-                }
-            }
-        }
-    }
-
-    fn set_sync(&mut self, result: anyhow::Result<Vec<ProxyStatus>>) {
-        match result {
-            Ok(proxies) => {
-                self.proxy_status = proxies;
-                self.proxy_status_err = None;
-            }
-            Err(e) => {
-                self.proxy_status = Vec::new();
-                self.proxy_status_err = Some(format!("{e:#}"));
+            AppEvent::ProxyStatus(ticket, result) => {
+                self.sync.receive(ticket, result);
             }
         }
     }

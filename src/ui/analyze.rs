@@ -7,6 +7,7 @@ use super::text::{
 };
 use super::theme;
 use crate::app::App;
+use crate::app::State;
 use crate::mesh::analyze::{AnalyzeMessage, Severity, explain_code};
 use ratatui::style::Color;
 use ratatui::text::{Line, Span};
@@ -21,11 +22,10 @@ pub(super) fn severity(s: Severity) -> (&'static str, Color) {
 
 pub(super) fn analyze_view(app: &App, max: usize) -> TableView {
     let only = |line: Line<'static>| (wrap_line(line, max), Vec::new(), None, Vec::new());
-    if let Some(err) = &app.analyze_err {
-        return only(error_line(err));
-    }
-    let Some(all) = &app.analyze else {
-        return only(hint("running istioctl analyze…"));
+    let all = match app.analyze.state() {
+        State::Ready(all) => all,
+        State::Failed(error) => return only(error_line(error)),
+        State::Idle | State::Loading => return only(hint("running istioctl analyze…")),
     };
     if all.is_empty() {
         return only(Line::from(fg("● no issues found", theme::GREEN)));

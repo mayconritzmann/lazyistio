@@ -2,6 +2,7 @@
 //! again.
 
 use super::events::AppEvent;
+use super::loaded::Ticket;
 use super::{ACCESS_TAB, App, ClusterState, LOGS_TAB, MTLS_TAB};
 use crate::commands::Outcome;
 use crate::k8s;
@@ -105,16 +106,14 @@ impl App {
     /// the lazy fetches run on the next frame.
     pub fn refresh_detail(&mut self) {
         self.resources_ns = None;
-        self.proxy_status_ns = None;
+        self.sync.expire();
         self.sync_from_istioctl = false;
         // What it said may no longer hold. It is slow: only if it was asked for.
-        self.analysis.due = self.analyze_ns.take().is_some();
-        self.logs_for = None;
-        self.logs = None;
-        self.logs_err = None;
-        self.authz_ns = None;
-        self.peer_auth_ns = None;
-        self.inbound_for = None;
+        self.analysis.due = self.analyze.expire();
+        self.logs.clear();
+        self.authz.clear();
+        self.peer_auth.clear();
+        self.inbound.expire();
         if self.istiod.open {
             self.spawn_istiod_fetch();
         }
@@ -172,10 +171,8 @@ impl App {
             // Results of the cancelled work will not come: ask again if the
             // user returns.
             self.resources_ns = None;
-            self.proxy_status_ns = None;
-            self.analyze_ns = None;
-            self.analyze = None;
-            self.analyze_err = None;
+            self.sync.expire();
+            self.analyze.clear();
             self.analysis.cursor = 0;
             self.analysis.due = false;
             self.err = None;
@@ -314,14 +311,13 @@ impl App {
         let Some(ns) = self.settled_namespace() else {
             return;
         };
-        if self.analyze_ns.as_deref() == Some(ns.as_str()) {
+        let Some(ticket) = self.analyze.start(&ns) else {
             return;
-        }
-        // The previous result stays on screen until the new one lands.
+        };
         self.analysis.due = false;
-        self.analyze_ns = Some(ns.clone());
         if !self.istioctl {
-            self.analyze_err = Some(k8s::NO_ISTIOCTL.to_string());
+            let missing = anyhow::anyhow!(k8s::NO_ISTIOCTL);
+            self.analyze.receive(ticket, Err(missing));
             return;
         }
         let args = k8s::analyze_args(
@@ -333,7 +329,7 @@ impl App {
             (format!("istioctl {}", args.join(" ")), true),
             async move { k8s::fetch_analyze(&args).await },
             |_| None,
-            move |result| AppEvent::Analyze { ns, result },
+            move |result| AppEvent::Analyze(ticket, result),
         );
         self.scope_tasks.push(task);
     }
@@ -343,10 +339,9 @@ impl App {
             return;
         };
         let key = format!("{}/{}", w.namespace, w.name);
-        if self.logs_for.as_ref() == Some(&key) {
+        let Some(ticket) = self.logs.start(&key) else {
             return;
-        }
-        self.logs_for = Some(key.clone());
+        };
         let client = self.client.clone();
         let namespace = w.namespace.clone();
         let pod = w.name.clone();
@@ -356,7 +351,7 @@ impl App {
             (command, false),
             async move { k8s::fetch_recent_logs(client, &namespace, &pod, tail).await },
             |_| None,
-            move |result| AppEvent::Logs { pod: key, result },
+            move |result| AppEvent::Logs(ticket, result),
         );
     }
 
@@ -365,10 +360,9 @@ impl App {
             return;
         };
         let key = format!("{}/{}", w.namespace, w.name);
-        if self.inbound_for.as_ref() == Some(&key) {
+        let Some(ticket) = self.inbound.start(&key) else {
             return;
-        }
-        self.inbound_for = Some(key.clone());
+        };
         let client = self.client.clone();
         let places = self.profile.route_namespaces(&w.namespace);
         let port = self.profile.envoy_admin_port;
@@ -380,7 +374,7 @@ impl App {
             (command, false),
             async move { Ok(k8s::fetch_inbound(client, w, places, port).await) },
             |found| (!found.problems.is_empty()).then(|| found.problems.join("; ")),
-            move |result| AppEvent::Inbound { pod: key, result },
+            move |result| AppEvent::Inbound(ticket, result),
         );
     }
 
@@ -388,25 +382,20 @@ impl App {
         let Some(ns) = self.selected_workload.as_ref().map(|w| w.namespace.clone()) else {
             return;
         };
-        if self.authz_ns.as_deref() == Some(ns.as_str()) {
+        let Some(ticket) = self.authz.start(&ns) else {
             return;
-        }
-        self.authz_ns = Some(ns.clone());
-        self.authz_policies = None;
-        self.authz_missing = None;
-        self.authz_err = None;
+        };
         let client = self.client.clone();
         let root = self.profile.root_namespace.clone();
         let mut command = format!("kubectl get ap -n {ns} -o yaml");
         if ns != root {
             command += &format!("; kubectl get ap -n {root} -o yaml");
         }
-        let target = ns.clone();
         self.spawn_logged(
             (command, false),
-            async move { k8s::fetch_authorization_policies(client, &target, &root).await },
+            async move { k8s::fetch_authorization_policies(client, &ns, &root).await },
             |(_, missing)| missing.clone(),
-            move |result| AppEvent::Authz { ns, result },
+            move |result| AppEvent::Authz(ticket, result),
         );
     }
 
@@ -415,23 +404,20 @@ impl App {
         let Some(ns) = ns else {
             return;
         };
-        if self.peer_auth_ns.as_ref() == Some(&ns) {
+        let Some(ticket) = self.peer_auth.start(&ns) else {
             return;
-        }
-        self.peer_auth_ns = Some(ns.clone());
-        self.peer_auth = None;
+        };
         let client = self.client.clone();
         let root = self.profile.root_namespace.clone();
         let mut command = format!("kubectl get pa -n {ns} -o yaml");
         if ns != root {
             command += &format!("; kubectl get pa -n {root} -o yaml");
         }
-        let target = ns.clone();
         self.spawn_logged(
             (command, false),
-            async move { Ok(k8s::fetch_peer_authentications(client, &target, &root).await) },
+            async move { Ok(k8s::fetch_peer_authentications(client, &ns, &root).await) },
             |(_, missing)| missing.clone(),
-            move |result| AppEvent::PeerAuth { ns, result },
+            move |result| AppEvent::PeerAuth(ticket, result),
         );
     }
 
@@ -439,30 +425,31 @@ impl App {
         let Some(ns) = self.settled_namespace() else {
             return;
         };
-        if self.proxy_status_ns.as_deref() == Some(ns.as_str()) {
+        let Some(ticket) = self.sync.start(&ns) else {
             return;
-        }
-        self.proxy_status_ns = Some(ns.clone());
+        };
         if self.sync_from_istioctl {
-            self.spawn_istioctl_sync_fetch(ns);
+            self.spawn_istioctl_sync_fetch(ticket);
             return;
         }
         let client = self.client.clone();
         let istiod = self.profile.istiod_namespace.clone();
         let port = self.profile.istiod_metrics_port;
-        let asked = ns.clone();
         let task = self.spawn_logged(
             (format!("istioctl proxy-status -n {ns} -v 1"), false),
-            async move { k8s::fetch_sync(client, &istiod, port, &asked).await },
+            async move { k8s::fetch_sync(client, &istiod, port, &ns).await },
             |(_, silent)| (!silent.is_empty()).then(|| silent.join("; ")),
-            move |result| AppEvent::Sync { ns, result },
+            move |result| AppEvent::Sync(ticket, result),
         );
         self.scope_tasks.push(task);
     }
 
     /// For an istiod that cannot be asked, such as one outside the cluster.
     /// Slower: `istioctl` asks one replica at a time about the whole mesh.
-    pub(super) fn spawn_istioctl_sync_fetch(&mut self, ns: String) {
+    pub(super) fn spawn_istioctl_sync_fetch(&mut self, ticket: Ticket) {
+        let Some(ns) = self.sync.of().map(String::from) else {
+            return;
+        };
         let args = k8s::proxy_status_args(
             &ns,
             self.kube_context.as_deref(),
@@ -472,7 +459,7 @@ impl App {
             (format!("istioctl {}", args.join(" ")), true),
             async move { k8s::fetch_proxy_status(&args).await },
             |_| None,
-            move |result| AppEvent::ProxyStatus { ns, result },
+            move |result| AppEvent::ProxyStatus(ticket, result),
         );
         self.scope_tasks.push(task);
     }

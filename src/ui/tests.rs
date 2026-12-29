@@ -12,8 +12,8 @@ use super::routes::{missing, share_columns, truncate_host};
 use super::text::{truncate, truncate_pod, wrap_line};
 use super::{left_heights, render};
 use crate::app::{
-    ACCESS_TAB, App, AppEvent, ClusterState, Focus, LOGS_TAB, MTLS_TAB, PAGES, Page, Reach,
-    RegistryReading, XDS_TAB, page_of,
+    ACCESS_TAB, App, AppEvent, ClusterState, Focus, LOGS_TAB, Loaded, MTLS_TAB, PAGES, Page, Reach,
+    RegistryReading, State, XDS_TAB, page_of,
 };
 use crate::commands::Outcome;
 use crate::config::{self, Finding, Setting};
@@ -221,7 +221,7 @@ fn app() -> App {
     app.workloads_list.select(Some(2));
     app.selected_workload = Some(app.workloads[2].clone());
     app.focus = Focus::Workloads;
-    app.proxy_status = app
+    let sync = app
         .workloads
         .iter()
         .filter(|w| w.has_sidecar)
@@ -234,6 +234,7 @@ fn app() -> App {
             },
         })
         .collect();
+    app.sync = Loaded::ready("default", sync);
     app.resources = [
         ("VirtualService", "bookinfo", "bookinfo → productpage"),
         ("VirtualService", "ratings", "ratings → v1"),
@@ -265,13 +266,18 @@ fn app() -> App {
     app.resources_ns = Some("default".into());
     app.resources_loaded = true;
     app.set_envoy(envoy::EnvoyView::new(&config_dump()));
-    app.logs = Some(logs());
-    app.logs_for = Some("default/productpage-v1-54bb874995-r4t6h".into());
-    app.authz_policies = Some(vec![AuthzPolicy::from_manifest(&manifest(
-        "AuthorizationPolicy",
-        "ratings-viewer",
-    ))]);
-    app.peer_auth = Some((vec![], None));
+    app.logs = Loaded::ready("default/productpage-v1-54bb874995-r4t6h", logs());
+    app.authz = Loaded::ready(
+        "default",
+        (
+            vec![AuthzPolicy::from_manifest(&manifest(
+                "AuthorizationPolicy",
+                "ratings-viewer",
+            ))],
+            None,
+        ),
+    );
+    app.peer_auth = Loaded::ready("default", (vec![], None));
     let ms = std::time::Duration::from_millis;
     let watch = app
         .commands
@@ -310,12 +316,15 @@ fn app() -> App {
         let id = app.commands.start(text.into(), executed);
         app.commands.finish(id, outcome);
     }
-    app.analyze = Some(vec![crate::mesh::analyze::AnalyzeMessage {
-        code: "IST0101".into(),
-        severity: crate::mesh::analyze::Severity::Error,
-        message: "Referenced host+subset in destinationrule not found: \"reviews+v4\"".into(),
-        resource: Some("VirtualService default/reviews".into()),
-    }]);
+    app.analyze = Loaded::ready(
+        "default",
+        vec![crate::mesh::analyze::AnalyzeMessage {
+            code: "IST0101".into(),
+            severity: crate::mesh::analyze::Severity::Error,
+            message: "Referenced host+subset in destinationrule not found: \"reviews+v4\"".into(),
+            resource: Some("VirtualService default/reviews".into()),
+        }],
+    );
     app
 }
 
@@ -354,7 +363,11 @@ fn draw(app: &mut App, w: u16, h: u16) -> String {
                 )
             }
             _ if app.analysis.open => {
-                format!("analyze-{}-{}", app.analyze.is_some(), app.analysis.cursor)
+                format!(
+                    "analyze-{}-{}",
+                    app.analyze.value().is_some(),
+                    app.analysis.cursor
+                )
             }
             _ if app.whereis.open => {
                 format!("where-{}-{}", app.whereis.host, app.whereis.found.is_some())
@@ -397,7 +410,7 @@ fn draw(app: &mut App, w: u16, h: u16) -> String {
             None if app.showing_inbound() => {
                 format!(
                     "Inbound-{}",
-                    if app.inbound.is_some() {
+                    if app.inbound.value().is_some() {
                         app.inbound_cursor
                     } else {
                         9
@@ -592,38 +605,41 @@ fn app_with_canary() -> App {
     let gateway = envoy::route_rows(&json!({"configs": [
         routes_only("http.8080", json!([hosts("cart-service.services.example.com:80")]))]}));
     let own_ref = ("default".to_string(), "cart-service".to_string());
-    app.inbound = Some(inbound::Inbound {
-        services: vec!["cart-service".into()],
-        problems: vec![],
-        east_west: vec![],
-        gateway_routes: vec![inbound::GatewayRoutes {
-            gateway: ("edge".into(), "public".into()),
-            pod: ("istio-ingress".into(), "ingress-7d4-abcde".into()),
-            routes: gateway.clone(),
-            servers: gateway::servers_of(&json!({"spec": {"servers": [
+    app.inbound = Loaded::ready(
+        "default",
+        inbound::Inbound {
+            services: vec!["cart-service".into()],
+            problems: vec![],
+            east_west: vec![],
+            gateway_routes: vec![inbound::GatewayRoutes {
+                gateway: ("edge".into(), "public".into()),
+                pod: ("istio-ingress".into(), "ingress-7d4-abcde".into()),
+                routes: gateway.clone(),
+                servers: gateway::servers_of(&json!({"spec": {"servers": [
                 {"port": {"number": 80, "name": "web", "protocol": "HTTP"}, "hosts": ["*"]}]}})),
-        }],
-        entries: vec![inbound::Entry {
-            virtual_service: own_ref.clone(),
-            hosts: vec!["cart-service.services.example.com".into()],
-            mesh: true,
-            http: true,
-            tls: vec![],
-            gateways: vec![
-                GatewayEntry {
-                    gateway: ("edge".into(), "public".into()),
-                    routes: Ok((
-                        ("istio-ingress".into(), "ingress-7d4-abcde".into()),
-                        inbound::rows_from(&gateway, &own_ref),
-                    )),
-                },
-                GatewayEntry {
-                    gateway: ("edge".into(), "old".into()),
-                    routes: Err("Gateway not found".into()),
-                },
-            ],
-        }],
-    });
+            }],
+            entries: vec![inbound::Entry {
+                virtual_service: own_ref.clone(),
+                hosts: vec!["cart-service.services.example.com".into()],
+                mesh: true,
+                http: true,
+                tls: vec![],
+                gateways: vec![
+                    GatewayEntry {
+                        gateway: ("edge".into(), "public".into()),
+                        routes: Ok((
+                            ("istio-ingress".into(), "ingress-7d4-abcde".into()),
+                            inbound::rows_from(&gateway, &own_ref),
+                        )),
+                    },
+                    GatewayEntry {
+                        gateway: ("edge".into(), "old".into()),
+                        routes: Err("Gateway not found".into()),
+                    },
+                ],
+            }],
+        },
+    );
     app.focus = Focus::Detail;
     app
 }
@@ -675,7 +691,7 @@ async fn inbound_side_is_plain_when_nothing_was_configured() {
     let mut app = app_with_canary();
     app.show_inbound = true;
     app.envoy = None;
-    let found = app.inbound.as_mut().unwrap();
+    let found = app.inbound.value_mut().unwrap();
     found.entries.clear();
     found
         .problems
@@ -684,7 +700,7 @@ async fn inbound_side_is_plain_when_nothing_was_configured() {
     row(&screen, "▲ results may be incomplete");
     row(&screen, "no VirtualService in default or istio-system");
     row(&screen, "When another pod calls cart-service");
-    app.inbound = None;
+    app.inbound = Loaded::default();
     row(&draw(&mut app, 120, 36), "resolving services");
 }
 
@@ -784,8 +800,7 @@ async fn config_dump_failure_is_reported_in_every_envoy_tab() {
 async fn logs_that_failed_are_loading_again_after_a_refresh() {
     let mut app = app();
     app.detail_tab = LOGS_TAB;
-    app.logs = None;
-    app.logs_err = Some("pods is forbidden".into());
+    app.logs = Loaded::with("default/a", State::Failed("pods is forbidden".into()));
     row(&draw(&mut app, 120, 36), "pods is forbidden");
     app.refresh_detail();
     let screen = draw(&mut app, 120, 36);
@@ -818,7 +833,10 @@ async fn logs_cursor_scrolls_only_as_needed() {
     let mut app = app();
     app.detail_tab = LOGS_TAB;
     app.focus = Focus::Detail;
-    app.logs = Some((1..=90).map(|i| format!("line-{i:02}\n")).collect());
+    app.logs = Loaded::ready(
+        "default/productpage-v1-54bb874995-r4t6h",
+        (1..=90).map(|i| format!("line-{i:02}\n")).collect(),
+    );
     draw(&mut app, 120, 36);
     app.move_selection(-60);
     row(&draw(&mut app, 120, 36), "line-30");
@@ -922,7 +940,10 @@ async fn a_line_that_is_not_a_request_opens_as_text() {
 async fn detail_scrolls_to_the_very_last_line() {
     let mut app = app();
     app.detail_tab = LOGS_TAB;
-    app.logs = Some((1..=90).map(|i| format!("line-{i:02}\n")).collect());
+    app.logs = Loaded::ready(
+        "default/productpage-v1-54bb874995-r4t6h",
+        (1..=90).map(|i| format!("line-{i:02}\n")).collect(),
+    );
     let screen = draw(&mut app, 120, 36);
     row(&screen, "line-90");
     // Nothing in there is a request, so the tab says how to get them.
@@ -1122,13 +1143,16 @@ fn app_with_mtls(age: i64) -> App {
         to("ratings", Outbound::Required(1, 3)),
         to("reviews", Outbound::Auto(2, 3)),
     ];
-    app.peer_auth = Some((
-        vec![json!({
-            "metadata": {"namespace": "istio-system", "name": "default"},
-            "spec": {"mtls": {"mode": "STRICT"}},
-        })],
-        None,
-    ));
+    app.peer_auth = Loaded::ready(
+        "default",
+        (
+            vec![json!({
+                "metadata": {"namespace": "istio-system", "name": "default"},
+                "spec": {"mtls": {"mode": "STRICT"}},
+            })],
+            None,
+        ),
+    );
     app
 }
 
@@ -1167,10 +1191,13 @@ async fn mtls_tab_points_out_what_is_wrong() {
     let secrets = &mut app.envoy.as_mut().unwrap().secrets;
     secrets[0].certs[0].issuer = "O=old-ca".into();
     secrets[0].certs[0].names = vec!["spiffe://cluster.local/ns/default/sa/other".into()];
-    app.peer_auth = Some((
-        vec![],
-        Some("unable to read PeerAuthentications in x".into()),
-    ));
+    app.peer_auth = Loaded::ready(
+        "default",
+        (
+            vec![],
+            Some("unable to read PeerAuthentications in x".into()),
+        ),
+    );
     let screen = draw(&mut app, 180, 50);
     row(&screen, "✗ expired 1h ago");
     row(&screen, "▲ expected ns/default/sa/bookinfo-productpage");
@@ -1331,7 +1358,7 @@ async fn simulation_through_the_gateway() {
     );
     // No gateway at all. The numbers of the tabs work too.
     press(&mut app, "2");
-    app.inbound.as_mut().unwrap().gateway_routes.clear();
+    app.inbound.value_mut().unwrap().gateway_routes.clear();
     let view = envoy::EnvoyView::new(&config_dump());
     app.set_envoy(view);
     row(
@@ -2416,7 +2443,7 @@ async fn east_west_gateways_pass_connections_on(
         "istio-system".to_string(),
         "cross-network-gateway".to_string(),
     );
-    app.inbound.as_mut().unwrap().east_west = vec![inbound::EastWest {
+    app.inbound.value_mut().unwrap().east_west = vec![inbound::EastWest {
         gateway: gateway.clone(),
         only: true,
         hosts: vec!["*.local".into()],
@@ -2487,7 +2514,7 @@ async fn east_west_gateways_pass_connections_on(
         &see(&mut app, plain),
         "is not reachable from other networks",
     );
-    app.inbound.as_mut().unwrap().east_west[0].hosts = vec!["*.other".into()];
+    app.inbound.value_mut().unwrap().east_west[0].hosts = vec!["*.other".into()];
     press(&mut app, "s\n");
     row(
         &see(&mut app, simulated(vec![], vec![], None)),
@@ -2495,7 +2522,7 @@ async fn east_west_gateways_pass_connections_on(
     );
 
     // A service its own sidecar does not know, by the egress of a Sidecar.
-    app.inbound.as_mut().unwrap().east_west[0].hosts = vec!["*.local".into()];
+    app.inbound.value_mut().unwrap().east_west[0].hosts = vec!["*.local".into()];
     app.envoy
         .as_mut()
         .unwrap()
@@ -2519,7 +2546,7 @@ async fn a_host_the_gateway_lacks_comes_with_what_it_has() {
     app.show_inbound = true;
     let gateway = json!({"spec": {"servers": [
         {"port": {"number": 15443, "name": "tls", "protocol": "HTTPS"}, "tls": {"mode": "ISTIO_MUTUAL"}, "hosts": ["*"]}]}});
-    let routes = &mut app.inbound.as_mut().unwrap().gateway_routes[0];
+    let routes = &mut app.inbound.value_mut().unwrap().gateway_routes[0];
     routes.servers = gateway::servers_of(&gateway);
     press(&mut app, &format!("s{}nothing/\n", "\x08".repeat(80)));
     let screen = draw(&mut app, 180, 50);
@@ -2529,7 +2556,7 @@ async fn a_host_the_gateway_lacks_comes_with_what_it_has() {
     row(&screen, "to here  cart-service.services.example.com:80");
 
     // Terminating mTLS, it is called with plain HTTP by the applications.
-    app.inbound.as_mut().unwrap().gateway_routes[0]
+    app.inbound.value_mut().unwrap().gateway_routes[0]
         .routes
         .iter_mut()
         .for_each(|r| r.config = "https.15443.tls.public.edge".into());
@@ -2554,7 +2581,7 @@ async fn a_mutual_gateway_needs_the_full_name() {
     let full = "cart-service.default.svc.cluster.local";
     let gateway = json!({"spec": {"servers": [
         {"port": {"number": 15443, "name": "tls", "protocol": "HTTPS"}, "tls": {"mode": "ISTIO_MUTUAL"}, "hosts": ["*.local"]}]}});
-    let found = app.inbound.as_mut().unwrap();
+    let found = app.inbound.value_mut().unwrap();
     let routes = &mut found.gateway_routes[0];
     routes.servers = gateway::servers_of(&gateway);
     let rename = |r: &mut envoy::RouteRow| {
@@ -2763,7 +2790,7 @@ async fn simulation_picks_the_port_of_the_gateway() {
     app.show_inbound = true;
     let vs = json!({"metadata": {"namespace": "default", "name": "db"}, "spec": {"tls": [{
         "match": [{"sniHosts": ["db.example.com"]}], "route": [{"destination": {"host": "cart-service", "port": {"number": 80}}}]}]}});
-    let found = app.inbound.as_mut().unwrap();
+    let found = app.inbound.value_mut().unwrap();
     found.entries[0].tls = inbound::tls_rows(&vs);
     let routes = &mut found.gateway_routes[0];
     let mesh = routes.routes.iter().cloned().map(|mut r| {
@@ -2804,7 +2831,7 @@ async fn simulation_picks_the_port_of_the_gateway() {
     row(&text, "The connection goes to cart-service :80");
     row(&text, "✓ gateway   :443 TLS PASSTHROUGH");
     // Only plain HTTP is served.
-    app.inbound.as_mut().unwrap().gateway_routes[0]
+    app.inbound.value_mut().unwrap().gateway_routes[0]
         .servers
         .truncate(1);
     press(
@@ -2823,7 +2850,7 @@ async fn simulation_picks_the_port_of_the_gateway() {
 async fn a_service_of_another_namespace_is_pointed_out() {
     let mut app = app_with_canary();
     app.show_inbound = true;
-    let routes = &mut app.inbound.as_mut().unwrap().gateway_routes[0];
+    let routes = &mut app.inbound.value_mut().unwrap().gateway_routes[0];
     let mut other = routes.routes[1].clone();
     other.vhost = "broker.audit.svc.cluster.local:80".into();
     other.spec.domains = vec!["broker.audit.svc.cluster.local".to_string()].into();
@@ -3361,21 +3388,27 @@ fn app_on_access() -> App {
     app.selected_workload = Some(app.workloads[3].clone());
     app.focus = Focus::Detail;
     app.detail_tab = ACCESS_TAB;
-    app.authz_policies = Some(vec![
-        AuthzPolicy::from_manifest(&manifest("AuthorizationPolicy", "ratings-viewer")),
-        policy(
-            "istio-system",
-            "no-admin",
-            json!({"action": "DENY", "rules": [{"to": [{"operation": {"paths": ["/admin*"]}}]}]}),
-        ),
-        policy(
-            "default",
-            "partners",
-            json!({"rules": [
+    app.authz = Loaded::ready(
+        "default",
+        (
+            vec![
+                AuthzPolicy::from_manifest(&manifest("AuthorizationPolicy", "ratings-viewer")),
+                policy(
+                    "istio-system",
+                    "no-admin",
+                    json!({"action": "DENY", "rules": [{"to": [{"operation": {"paths": ["/admin*"]}}]}]}),
+                ),
+                policy(
+                    "default",
+                    "partners",
+                    json!({"rules": [
             {"from": [{"source": {"principals": ["cluster.local/ns/default/sa/ghost", "cluster.local/ns/shop/sa/front"]}}]},
             {"from": [{"source": {"namespaces": ["istio-system"]}}]}]}),
+                ),
+            ],
+            None,
         ),
-    ]);
+    );
     app
 }
 
@@ -3434,24 +3467,27 @@ async fn access_depends_on_what_the_pod_accepts() {
         &draw(&mut app, 180, 50),
         "mTLS and plaintext are accepted: a caller without a sidecar has no identity",
     );
-    app.peer_auth = Some(policy("STRICT", json!({"9090": {"mode": "DISABLE"}})));
+    app.peer_auth = Loaded::ready(
+        "default",
+        policy("STRICT", json!({"9090": {"mode": "DISABLE"}})),
+    );
     let screen = draw(&mut app, 180, 50);
     row(&screen, "only mTLS is accepted (PA/default/pa)");
     row(&screen, "except on port 9090: mTLS is off");
-    app.peer_auth = Some(policy("DISABLE", json!({})));
+    app.peer_auth = Loaded::ready("default", policy("DISABLE", json!({})));
     app.access_cursor = 1;
     let screen = draw(&mut app, 180, 50);
     row(&screen, "▲ mTLS is off (PA/default/pa)");
     row(&screen, "✗ default/bookinfo-productpage");
     row(&screen, "matches nobody: without mTLS");
-    app.peer_auth = None;
+    app.peer_auth = Loaded::default();
     row(
         &draw(&mut app, 180, 50),
         "reading AuthorizationPolicies and PeerAuthentications",
     );
     // No policy at all, then no sidecar.
-    app.peer_auth = Some((vec![], None));
-    app.authz_policies = Some(vec![]);
+    app.peer_auth = Loaded::ready("default", (vec![], None));
+    app.authz = Loaded::ready("default", (vec![], None));
     row(
         &draw(&mut app, 180, 50),
         "allowed: no ALLOW policy applies to this pod",
@@ -3466,7 +3502,8 @@ async fn analysis_marks_the_resources(
     #[values((80, 24), (120, 36), (180, 50))] (w, h): (u16, u16),
 ) {
     let mut app = app();
-    assert_eq!(app.analyze.take().unwrap().len(), 1);
+    assert_eq!(app.analyze.value().unwrap().len(), 1);
+    app.analyze = Loaded::default();
     assert!(!row(&draw(&mut app, w, h), "VS  reviews").contains('✗'));
     press(&mut app, ":analyze\n");
     row(&draw(&mut app, w, h), "running istioctl analyze");
@@ -3476,20 +3513,23 @@ async fn analysis_marks_the_resources(
         message: message.into(),
         resource: Some(resource.into()),
     };
-    app.analyze = Some(vec![
-        message(
-            "IST0101",
-            Severity::Error,
-            "Referenced host+subset in destinationrule not found: \"reviews+v4\"",
-            "VirtualService default/reviews",
-        ),
-        message(
-            "IST0118",
-            Severity::Info,
-            "Port name db (port: 3306) doesn't follow the naming convention",
-            "Service default/mysql",
-        ),
-    ]);
+    app.analyze = Loaded::ready(
+        "default",
+        vec![
+            message(
+                "IST0101",
+                Severity::Error,
+                "Referenced host+subset in destinationrule not found: \"reviews+v4\"",
+                "VirtualService default/reviews",
+            ),
+            message(
+                "IST0118",
+                Severity::Info,
+                "Port name db (port: 3306) doesn't follow the naming convention",
+                "Service default/mysql",
+            ),
+        ],
+    );
     let screen = draw(&mut app, w, h);
     row(&screen, "✗ VS reviews");
     assert!(
@@ -3513,5 +3553,5 @@ async fn analysis_marks_the_resources(
     press(&mut app, "/0118\n");
     assert_eq!(app.visible_messages().len(), 1);
     press(&mut app, "\x1b\x1b");
-    assert!(!app.analysis.open && app.analyze.is_some());
+    assert!(!app.analysis.open && app.analyze.value().is_some());
 }

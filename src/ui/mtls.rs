@@ -137,7 +137,7 @@ pub(super) fn push_accepts(text: &mut Vec<Line<'static>>, app: &App, w: &Workloa
         ]));
         return;
     }
-    let Some((policies, missing)) = &app.peer_auth else {
+    let Some((policies, missing)) = app.peer_auth.value() else {
         text.push(hint("loading PeerAuthentications…"));
         return;
     };

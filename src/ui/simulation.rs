@@ -409,7 +409,11 @@ fn connection(app: &App, dests: &[PathDest], home: &str) -> (String, Color) {
 /// What a gateway listens on and the hosts it routes, to tell why one is not
 /// there.
 fn push_gateway(text: &mut Lines, app: &App, s: &Simulation, id: &(String, String)) {
-    let mut found = app.inbound.iter().flat_map(|i| &i.gateway_routes);
+    let mut found = app
+        .inbound
+        .value()
+        .into_iter()
+        .flat_map(|i| &i.gateway_routes);
     let Some(g) = found.find(|g| g.gateway == *id) else {
         return;
     };
@@ -478,7 +482,8 @@ fn push_gateway(text: &mut Lines, app: &App, s: &Simulation, id: &(String, Strin
     // The ones worth trying: they lead to the open workload.
     let entries = app
         .inbound
-        .iter()
+        .value()
+        .into_iter()
         .flat_map(|i| &i.entries)
         .flat_map(|e| &e.gateways);
     let rows = entries

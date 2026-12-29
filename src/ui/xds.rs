@@ -126,8 +126,10 @@ fn sync_line(app: &App) -> Line<'static> {
         .as_ref()
         .map(|w| format!("{}.{}", w.name, w.namespace));
     let status = app
-        .proxy_status
-        .iter()
+        .sync
+        .value()
+        .into_iter()
+        .flatten()
         .find(|s| Some(&s.pod) == pod.as_ref())
         .map(|s| &s.status);
     let sync = match status {
@@ -140,7 +142,7 @@ fn sync_line(app: &App) -> Line<'static> {
             theme::YELLOW,
         ),
         Some(SyncStatus::NotSent) => fg("○ istiod has nothing to send for some types", theme::GRAY),
-        None if app.proxy_status_err.is_some() => {
+        None if app.sync.error().is_some() => {
             fg("○ sync state unavailable (see Command log)", theme::GRAY)
         }
         None => fg("○ sync state not reported", theme::GRAY),

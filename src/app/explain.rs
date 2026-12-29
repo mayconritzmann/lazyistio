@@ -92,7 +92,8 @@ impl App {
     /// Requests in the log of the open workload, if it was read.
     pub fn requests(&self) -> Vec<crate::mesh::observability::AccessLog> {
         self.logs
-            .iter()
+            .value()
+            .into_iter()
             .flat_map(|l| l.lines())
             .filter_map(parse_access_log)
             .collect()

@@ -372,7 +372,7 @@ pub(super) fn detail_view(app: &App, max: usize) -> Option<DetailView> {
     } else {
         let line = app
             .log_cursor()
-            .filter(|_| app.showing_logs() && app.logs_err.is_none());
+            .filter(|_| app.showing_logs() && app.logs.error().is_none());
         let cursor = line.map(|i| i..i + 1);
         (Vec::new(), detail_body(app, max), cursor, Vec::new())
     };

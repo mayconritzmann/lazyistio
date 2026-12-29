@@ -128,7 +128,7 @@ fn here(app: &App, t: &Topic) -> Lines {
     let Some(w) = app
         .selected_workload
         .as_ref()
-        .filter(|_| app.logs.is_some())
+        .filter(|_| app.logs.value().is_some())
     else {
         return Vec::new();
     };

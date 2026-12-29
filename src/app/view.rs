@@ -77,8 +77,8 @@ impl Place {
 impl App {
     pub fn log_lines(&self) -> Vec<&str> {
         self.logs
-            .as_deref()
-            .unwrap_or("")
+            .value()
+            .map_or("", String::as_str)
             .lines()
             .filter(|l| has_text(l, &self.filters.logs))
             .collect()
@@ -156,7 +156,8 @@ impl App {
         // seen here.
         let gateways = self
             .inbound
-            .iter()
+            .value()
+            .into_iter()
             .flat_map(|i| &i.gateway_routes)
             .flat_map(|g| &g.servers);
         let mut ports = gateways
@@ -302,7 +303,7 @@ impl App {
             let home = self.home_namespace();
             let mut rows = self
                 .inbound
-                .as_ref()
+                .value()
                 .map_or_else(Vec::new, |found| inbound::table(found, own, home));
             rows.retain(|r| route_has_text(&r.route, &self.filters.routes, home));
             (rows, self.inbound_cursor)

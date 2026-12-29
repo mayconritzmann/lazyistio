@@ -117,7 +117,7 @@ pub(super) fn render_workloads(frame: &mut Frame, app: &mut App, area: Rect) {
     let title = with_filter(&title, &app.filters.workloads);
     let workloads = app.selected_ns_workloads();
     let mut right = position(&app.workloads_list, workloads.len());
-    if app.proxy_status_err.is_some() {
+    if app.sync.error().is_some() {
         right
             .spans
             .insert(0, fg(" sync state unavailable ", theme::YELLOW));
@@ -148,8 +148,10 @@ pub(super) fn render_workloads(frame: &mut Frame, app: &mut App, area: Rect) {
     let max = row_width(area);
     let suffix = format!(".{}", app.selected_namespace().unwrap_or(""));
     let sync: HashMap<&str, &SyncStatus> = app
-        .proxy_status
-        .iter()
+        .sync
+        .value()
+        .into_iter()
+        .flatten()
         .filter_map(|p| Some((p.pod.strip_suffix(&suffix)?, &p.status)))
         .collect();
     let items: Vec<ListItem> = workloads

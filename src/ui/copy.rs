@@ -202,7 +202,7 @@ pub(super) fn copy_detail(app: &App) -> Option<Copyable> {
         2 => ("endpoints", app.envoy.is_some()),
         _ => (
             "mTLS report",
-            app.envoy.is_some() && app.peer_auth.is_some(),
+            app.envoy.is_some() && app.peer_auth.value().is_some(),
         ),
     };
     // Wide enough for nothing to be cut.

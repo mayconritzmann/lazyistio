@@ -27,7 +27,7 @@ pub(super) fn access_view(app: &App, max: usize) -> TableView {
             Span::raw(text),
         ]));
     }
-    if let Some(e) = &app.authz_err {
+    if let Some(e) = app.authz.error() {
         return only(error_line(e));
     }
     let Some((report, accepts)) = app.access_report() else {
@@ -39,9 +39,9 @@ pub(super) fn access_view(app: &App, max: usize) -> TableView {
     let mut say = |line: Line<'static>| head.extend(wrap_line(line, max));
     accepted(&accepts, &mut say);
     let missing = [
-        &app.authz_missing,
+        &app.authz.value().and_then(|(_, missing)| missing.clone()),
         &app.peer_auth
-            .as_ref()
+            .value()
             .and_then(|(_, missing)| missing.clone()),
     ];
     for m in missing.into_iter().flatten() {
