@@ -132,6 +132,9 @@ fn sync_line(app: &App) -> Line<'static> {
         .map(|s| &s.status);
     let sync = match status {
         Some(SyncStatus::Synced) => fg("● in sync with istiod", theme::GREEN),
+        Some(SyncStatus::Rejected(kind)) => {
+            fg(format!("✗ {kind} rejected by the proxy"), theme::RED)
+        }
         Some(SyncStatus::Stale(kind)) => fg(
             format!("▲ {kind} sent, but not acknowledged by the proxy"),
             theme::YELLOW,

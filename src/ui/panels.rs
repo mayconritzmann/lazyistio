@@ -199,6 +199,7 @@ pub(super) fn workload_status(
     }
     match sync {
         Some(SyncStatus::Synced) => ("● SYNCED".to_string(), theme::GREEN, false),
+        Some(SyncStatus::Rejected(res)) => (format!("✗ REJECTED {res}"), theme::RED, false),
         Some(SyncStatus::Stale(res)) => (format!("▲ STALE {res}"), theme::YELLOW, false),
         Some(SyncStatus::NotSent) => ("✗ NOT SENT".to_string(), theme::RED, false),
         None => ("○ sync ?".to_string(), theme::GRAY, false),

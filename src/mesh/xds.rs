@@ -3,6 +3,8 @@
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncStatus {
     Synced,
+    /// The first type whose latest configuration the proxy refused.
+    Rejected(String),
     /// The first resource that is stale.
     Stale(String),
     /// Nothing is stale, but something was never sent.
@@ -24,49 +26,59 @@ fn split_columns(line: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Reads the table of `istioctl proxy-status -v 1`: NAME, CLUSTER, CDS, ECDS, EDS,
-/// LDS, RDS, ISTIOD, VERSION. `STALE` wins over `NOT_SENT`; anything else counts as
-/// in sync.
-pub fn parse_proxy_status_table(table: &str) -> Result<Vec<ProxyStatus>, String> {
-    let mut out = Vec::new();
-    let mut lines = table.lines();
-    lines.next();
-    for line in lines {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let cols = split_columns(line);
-        if cols.is_empty() {
-            return Err("malformed proxy-status row".to_string());
-        }
-        let pod = cols[0].to_string();
-        let mut first_stale: Option<String> = None;
-        let mut not_sent = false;
-        const RESOURCES: [&str; 5] = ["CDS", "ECDS", "EDS", "LDS", "RDS"];
-        for (resource, col) in RESOURCES.iter().zip(cols.iter().skip(2)) {
-            let v = col.to_ascii_uppercase();
-            if v.starts_with("STALE") {
-                if first_stale.is_none() {
-                    first_stale = Some(resource.to_string());
-                }
-            } else if v.starts_with("NOT_SENT") {
-                not_sent = true;
-            }
-        }
-        let status = match first_stale {
-            Some(r) => SyncStatus::Stale(r),
-            None if not_sent => SyncStatus::NotSent,
-            None => SyncStatus::Synced,
-        };
-        out.push(ProxyStatus { pod, status });
+/// The types a proxy reports, by the name `istioctl` gives them.
+const TYPES: [&str; 5] = ["CDS", "ECDS", "EDS", "LDS", "RDS"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum TypeState {
+    /// Or not asked for by the proxy.
+    Synced,
+    Rejected,
+    Stale,
+    NotSent,
+}
+
+/// The worst news wins.
+fn overall(types: &[(&str, TypeState)]) -> SyncStatus {
+    let first = |state| types.iter().find(|(_, s)| *s == state);
+    if let Some((name, _)) = first(TypeState::Rejected) {
+        SyncStatus::Rejected(name.to_string())
+    } else if let Some((name, _)) = first(TypeState::Stale) {
+        SyncStatus::Stale(name.to_string())
+    } else if first(TypeState::NotSent).is_some() {
+        SyncStatus::NotSent
+    } else {
+        SyncStatus::Synced
     }
-    Ok(out)
+}
+
+/// Reads the table of `istioctl proxy-status -v 1`: NAME, CLUSTER, CDS, ECDS, EDS,
+/// LDS, RDS, ISTIOD, VERSION.
+pub fn parse_proxy_status_table(table: &str) -> Result<Vec<ProxyStatus>, String> {
+    let state = |column: &str| match column.to_ascii_uppercase() {
+        c if c.starts_with("ERROR") => TypeState::Rejected,
+        c if c.starts_with("STALE") => TypeState::Stale,
+        c if c.starts_with("NOT SENT") || c.starts_with("NOT_SENT") => TypeState::NotSent,
+        _ => TypeState::Synced,
+    };
+    let rows = table.lines().skip(1).filter(|line| !line.trim().is_empty());
+    rows.map(|line| {
+        let columns = split_columns(line);
+        let pod = columns.first().ok_or("malformed proxy-status row")?;
+        let states = columns.iter().skip(2).map(|c| state(c));
+        let types: Vec<_> = TYPES.into_iter().zip(states).collect();
+        Ok(ProxyStatus {
+            pod: pod.to_string(),
+            status: overall(&types),
+        })
+    })
+    .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     const TABLE: &str = "\
 NAME                                       CLUSTER     CDS            ECDS     EDS            LDS            RDS            ISTIOD                    VERSION
@@ -85,10 +97,14 @@ ratings-v1-554f9d5d57-wnlqg.default        Kubernetes  NOT_SENT       IGNORED  N
         assert_eq!(parsed[2].status, SyncStatus::NotSent);
     }
 
-    #[test]
-    fn stale_wins_over_not_sent() {
-        let table = "NAME  CLUSTER  CDS  ECDS  EDS  LDS  RDS\na.shop  Kubernetes  NOT_SENT  NA  SYNCED  STALE (1m)  SYNCED\n";
-        let parsed = parse_proxy_status_table(table).unwrap();
-        assert_eq!(parsed[0].status, SyncStatus::Stale("LDS".to_string()));
+    #[rstest]
+    #[case::stale("NOT SENT  NA  SYNCED  STALE (1m)  SYNCED", SyncStatus::Stale("LDS".into()))]
+    #[case::rejected("STALE (1m)  NA  SYNCED  ERROR (1m)  SYNCED", SyncStatus::Rejected("LDS".into()))]
+    #[case::not_sent("SYNCED (1m)  IGNORED  SYNCED  SYNCED  NOT SENT", SyncStatus::NotSent)]
+    fn the_worst_news_wins(#[case] types: &str, #[case] expected: SyncStatus) {
+        let table =
+            format!("NAME  CLUSTER  CDS  ECDS  EDS  LDS  RDS\na.shop  Kubernetes  {types}\n");
+        let parsed = parse_proxy_status_table(&table).unwrap();
+        assert_eq!(parsed[0].status, expected);
     }
 }

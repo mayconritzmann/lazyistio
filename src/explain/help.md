@@ -31,6 +31,7 @@ Pods of the namespace, updated live, and whether each proxy has the latest confi
 - / | filter by name
 ## Symbols
 - ● SYNCED | the proxy confirmed the latest configuration
+- ✗ REJECTED | the proxy refused what istiod sent, and keeps what it had; the type follows, and the xDS tab says why
 - ▲ STALE | istiod sent something that the proxy did not confirm; the type follows (CDS, RDS…)
 - ✗ NOT SENT | istiod has not sent any configuration to it
 - ✗ NO SIDECAR | the namespace is injected, but this pod is not

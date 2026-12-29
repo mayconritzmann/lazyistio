@@ -76,7 +76,7 @@ to the best match. An empty `:` lists everything.
   (`rev` > `enabled` > `disabled`); injected namespaces first.
 - **Workloads** — live pods in the selected namespace (watch-driven, no
   polling; only that namespace is watched, so cluster size does not matter)
-  with their xDS sync state (`SYNCED`/`STALE`/`NOT SENT`). Pods
+  with their xDS sync state (`SYNCED`/`REJECTED`/`STALE`/`NOT SENT`). Pods
   missing a sidecar in an injected namespace show `NO SIDECAR` in red
   (ambient namespaces are exempt).
 - **Istio resources** — Istio CRDs in the namespace with one-line summaries,
