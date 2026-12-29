@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/sied95/lazyistio/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/sied95/lazyistio/ci.yml?branch=main&style=flat-square&labelColor=0f1318"></a>
-  <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-79c0ff?style=flat-square&labelColor=0f1318">
+  <a href="https://github.com/sied95/lazyistio/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sied95/lazyistio?style=flat-square&labelColor=0f1318&color=79c0ff"></a>
   <a href="https://github.com/sied95/lazyistio/actions/workflows/e2e.yml"><img alt="Tested on Istio 1.29, 1.30, 1.31 and 1.32" src="https://img.shields.io/badge/tested_on_Istio-1.29_%7C_1.30_%7C_1.31_%7C_1.32-79c0ff?style=flat-square&labelColor=0f1318"></a>
   <a href="https://github.com/sied95/lazyistio/actions/workflows/e2e.yml"><img alt="E2E" src="https://img.shields.io/github/actions/workflow/status/sied95/lazyistio/e2e.yml?branch=main&label=e2e&style=flat-square&labelColor=0f1318"></a>
   <img alt="Read-only" src="https://img.shields.io/badge/cluster-read--only-7ee787?style=flat-square&labelColor=0f1318">
