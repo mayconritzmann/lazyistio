@@ -55,15 +55,17 @@ fn get_from(ns: &str, deployment: &str, url: &str) -> String {
     kubectl(&curl)
 }
 
+/// The version of a part of Istio.
+fn istio(part: &str) -> String {
+    let image = "jsonpath={.spec.template.spec.containers[0].image}";
+    let image = kubectl(&["get", part, "-n", "istio-system", "-o", image]);
+    let tag = image.rsplit_once(':').map(|(_, tag)| tag.to_string());
+    tag.expect("a version in the image")
+}
+
 /// What the Istio of the lab makes of policies.
 fn reads() -> Reads {
-    let tag = |kind: &str| {
-        let image = "jsonpath={.spec.template.spec.containers[0].image}";
-        let image = kubectl(&["get", kind, "-n", "istio-system", "-o", image]);
-        let tag = image.rsplit_once(':').map(|(_, tag)| tag.to_string());
-        tag.expect("a version in the image")
-    };
-    let reads = Reads::by(Some(&tag("ds/ztunnel")), Some(&tag("deploy/istiod")));
+    let reads = Reads::by(Some(&istio("ds/ztunnel")), Some(&istio("deploy/istiod")));
     assert!(reads.empty_deny.is_some() && reads.trust_domain.is_some());
     reads
 }
@@ -236,10 +238,13 @@ async fn the_simulation_of_an_ambient_pod_agrees_with_requests() {
         Some(true) => ("503", "refused by the ztunnel of ratings"),
         _ => ("200", "The request reaches ratings"),
     };
-    // Without a waypoint, the caller itself is.
+    // Without a waypoint, the caller itself is. Istio 1.29 refuses the policy.
+    let policy = ["get", "ap", "trusted-domain", "-n", "direct", "-o", "name"];
+    let there = !kubectl(&policy).is_empty();
+    assert!(there || istio("deploy/istiod").starts_with("1.29."));
     let trusted = match reads.trust_domain {
-        Some(true) => ("200", "The request reaches trusted"),
-        _ => ("000", "refused by the ztunnel of trusted"),
+        Some(false) if there => ("000", "refused by the ztunnel of trusted"),
+        _ => ("200", "The request reaches trusted"),
     };
     let cases = [
         (

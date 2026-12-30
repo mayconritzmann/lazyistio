@@ -40,6 +40,10 @@ if [ "$MODE" = "ambient" ]; then
   kubectl --context "$CTX" apply -f "$LAB_DIR/bookinfo.yaml"
   istioctl waypoint apply -n default --enroll-namespace --overwrite --wait --context "$CTX"
   kubectl --context "$CTX" apply -f "$LAB_DIR/ambient.yaml"
+  case "$(istioctl version --remote=false)" in
+    *1.29.*) echo "Istio 1.29 does not know source.trustDomain: no policy with it" ;;
+    *) kubectl --context "$CTX" apply -f "$LAB_DIR/ambient-trust-domain.yaml" ;;
+  esac
 
   echo "== waiting for the rollouts =="
   kubectl --context "$CTX" wait deploy --all -n default --for=condition=Available --timeout=300s
