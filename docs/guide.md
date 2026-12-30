@@ -171,6 +171,11 @@ rule is marked `?`.
 `source.trustDomain` gets to ztunnel from Istio 1.30.9, 1.31.5 and 1.32.1 on: istiod
 turns it into principals. Before, istiod treats it as HTTP. Here it is the version of
 istiod that counts. A wildcard other than `*` or one at the end is not sent either.
+The same goes for `trustDomains` and `notTrustDomains` of a source, but there an old
+istiod leaves out only the field, and sends the rest: **an ALLOW for a namespace of
+one trust domain lets in that namespace of any other**. The box says when a rule lets
+in more than it says. Next to `principals`, `trustDomains` works only when these are
+whole names, one of them in one of the trust domains.
 
 Rules that ztunnel does not apply are marked `○`, and the box says why. Policies
 without any effect are listed on top: `CUSTOM` and `AUDIT` for ztunnel, dry runs,

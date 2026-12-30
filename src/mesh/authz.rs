@@ -244,6 +244,18 @@ fn match_source(fields: &Map<String, Value>, source: &Peer, policy_ns: &str) -> 
             "notNamespaces" => !any(value, &namespace),
             "serviceAccounts" => any(value, &account),
             "notServiceAccounts" => !any(value, &account),
+            "trustDomains" | "notTrustDomains" => {
+                let domain = source.trust_domain.as_deref();
+                let hit = any(value, &|p| domain.is_some_and(|d| string_match(p, d)));
+                // One that does not match can still be an alias of one that does.
+                if source.in_mesh && !hit {
+                    rest.push(format!("{key} {}", inline(value)));
+                }
+                match key.as_str() {
+                    "trustDomains" => source.in_mesh,
+                    _ => !hit,
+                }
+            }
             _ => {
                 rest.push(format!("{key} {}", inline(value)));
                 true
@@ -885,5 +897,30 @@ mod tests {
             json!({"rules": [{"to": [{"operation": {"methods": ["POST"]}}]}]}),
         );
         assert_eq!(decide(post), Decision::Denied(None));
+    }
+
+    /// One that does not match can still be an alias of one that does.
+    #[rstest]
+    #[case(json!({"trustDomains": ["cluster.local"]}), Some("cluster.local"), Some(""))]
+    #[case(json!({"notTrustDomains": ["cluster.*"]}), Some("cluster.local"), None)]
+    #[case(json!({"trustDomains": ["other"]}), Some("cluster.local"), Some("trustDomains other"))]
+    #[case(json!({"notTrustDomains": ["x"]}), None, Some("notTrustDomains x"))]
+    fn a_source_can_be_about_trust_domains(
+        #[case] fields: Value,
+        #[case] domain: Option<&str>,
+        #[case] expected: Option<&str>,
+    ) {
+        let mut source = Peer {
+            in_mesh: true,
+            trust_domain: domain.map(String::from),
+            ..Peer::default()
+        };
+        let fields = fields.as_object().unwrap();
+        let left = match_source(fields, &source, "default");
+        assert_eq!(left.as_deref(), expected);
+        // Without mTLS there is none.
+        source.in_mesh = false;
+        let positive = fields.contains_key("trustDomains");
+        assert_eq!(match_source(fields, &source, "default").is_none(), positive);
     }
 }

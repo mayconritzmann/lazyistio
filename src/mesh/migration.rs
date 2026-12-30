@@ -3,7 +3,7 @@
 //! From the pages of Istio on ambient mode: L7 features, L4 policy, and
 //! migrating from sidecars.
 
-use super::ambient::{reads_http, reads_trust_domains};
+use super::ambient::{is_trust_domain, reads_trust_domains, unread};
 use super::analyze::{AnalyzeMessage, Severity};
 use super::authz::AuthzPolicy;
 use super::inbound::gateways_of;
@@ -128,7 +128,7 @@ pub fn check<'a>(
         if place.trust_domain == Some(false) && kind == "AuthorizationPolicy" {
             let policy = AuthzPolicy::from_manifest(manifest);
             if !policy.is_attached() && reads_trust_domains(&policy) {
-                let message = "it is about source.trustDomain, which this version of istiod does not send to ztunnel: an ALLOW rule is dropped, and a DENY one may have no effect";
+                let message = "it is about trust domains (source.trustDomain, or trustDomains of a source), which this version of istiod does not send to ztunnel: an ALLOW rule is dropped or may let others in, and a DENY one may have no effect or refuse more";
                 add(Severity::Error, ATTACH, about, message);
                 continue;
             }
@@ -148,18 +148,26 @@ fn finding(kind: &str, manifest: &Value) -> Option<(Severity, &'static str, &'st
     let policy = AuthzPolicy::from_manifest(manifest);
     let attached = policy.is_attached();
     let filled = |v: &Value| v.as_array().is_some_and(|a| !a.is_empty());
+    let unread = unread(&policy);
+    let domains = unread.iter().any(|a| is_trust_domain(a));
+    let http = unread.iter().any(|a| !is_trust_domain(a));
     Some(match kind {
         "AuthorizationPolicy" if attached => return None,
         "AuthorizationPolicy" => match policy.action() {
-            "ALLOW" if reads_http(&policy) => (
+            "ALLOW" if http => (
                 Error,
                 ATTACH,
                 "it is about HTTP, which ztunnel does not read: its rules are dropped, and what they allow is refused",
             ),
-            "DENY" if reads_http(&policy) => (
+            "DENY" if http => (
                 Error,
                 ATTACH,
                 "it is about HTTP, which ztunnel does not read: depending on its version, and on the rest of the rule, what it denies may get in, or it may refuse everything",
+            ),
+            "ALLOW" | "DENY" if domains => (
+                Error,
+                ATTACH,
+                "ztunnel cannot enforce its trust domains as written: a wildcard has to be the end of one, and the principals next to them have to be whole. An ALLOW rule is dropped, and a DENY one refuses more",
             ),
             "ALLOW" if filled(&spec["rules"]) => (
                 Info,
@@ -301,6 +309,26 @@ mod tests {
         let message = &found[0].message;
         assert!(message.contains("may refuse everything"), "{message}");
         assert!(message.contains("may get in"), "{message}");
+    }
+
+    #[rstest]
+    #[case(Some(false), "x", "may let others in")]
+    #[case(Some(true), "x", "ztunnel enforces it")]
+    #[case(Some(true), "*.x", "cannot enforce its trust domains as written")]
+    fn trust_domains_of_a_source_are_checked_too(
+        #[case] sent: Option<bool>,
+        #[case] domain: &str,
+        #[case] expected: &str,
+    ) {
+        let place = Place {
+            trust_domain: sent,
+            ..Place::default()
+        };
+        let manifest = json!({"metadata": {"namespace": "a", "name": "b"}, "spec": {"rules": [
+            {"from": [{"source": {"namespaces": ["a"], "trustDomains": [domain]}}]}]}});
+        let found = check(&place, [("AuthorizationPolicy", &manifest)].into_iter());
+        assert_eq!(found.len(), 1);
+        assert!(found[0].message.contains(expected), "{found:?}");
     }
 
     #[rstest]

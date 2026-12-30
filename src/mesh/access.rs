@@ -227,9 +227,14 @@ fn callers(
             .find_map(|key| Some((key, fields.remove(key)?)));
         let rest: Vec<String> = fields.iter().map(|(k, v)| source_text(k, v)).collect();
         let needs_identity = names.is_some()
-            || ["principals", "serviceAccounts", "namespaces"]
-                .iter()
-                .any(|k| fields.contains_key(*k));
+            || [
+                "principals",
+                "serviceAccounts",
+                "namespaces",
+                "trustDomains",
+            ]
+            .iter()
+            .any(|k| fields.contains_key(*k));
         let Some((key, values)) = names else {
             let all_negative = fields.keys().all(|k| k.starts_with("not"));
             let text = if all_negative {
@@ -314,6 +319,8 @@ fn source_text(key: &str, value: &Value) -> String {
         "notServiceAccounts" => format!("except {}", short("serviceAccounts")),
         "notNamespaces" => format!("except {}", short("namespaces")),
         "namespaces" | "serviceAccounts" => format!("only {}", short(key)),
+        "trustDomains" => format!("trust domain {}", inline(value)),
+        "notTrustDomains" => format!("except trust domain {}", inline(value)),
         "ipBlocks" => format!("IP {}", inline(value)),
         "notIpBlocks" => format!("except IP {}", inline(value)),
         "remoteIpBlocks" => format!("client IP {}", inline(value)),

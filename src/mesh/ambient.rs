@@ -40,7 +40,7 @@ const HTTP_OPERATION: [&str; 6] = [
 ];
 
 /// Why ztunnel does not apply a rule as written, with the attributes it does
-/// not get: the ones about HTTP, and [`TRUST_DOMAIN`] from an old istiod.
+/// not get: the ones about HTTP, and some [about trust domains](is_trust_domain).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     /// An ALLOW rule that is left out.
@@ -49,10 +49,25 @@ pub enum Note {
     NoEffect(Vec<String>),
     /// A DENY rule that refuses more than it says.
     Wider(Vec<String>),
-    /// A DENY rule of which only some alternatives are applied.
+    /// An ALLOW rule that lets in more than it says.
+    Open(Vec<String>),
+    /// A rule of which only some alternatives are applied.
     Partial(Vec<String>),
     /// The version of ztunnel, or of istiod, decides, and it is not known.
     Unknown(Vec<String>),
+}
+
+impl Note {
+    fn into_attributes(self) -> Vec<String> {
+        match self {
+            Self::Dropped(all)
+            | Self::NoEffect(all)
+            | Self::Wider(all)
+            | Self::Open(all)
+            | Self::Partial(all)
+            | Self::Unknown(all) => all,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,9 +116,10 @@ pub fn empty_deny_matches(ztunnel: Option<&str>) -> Option<bool> {
     })
 }
 
-/// Whether istiod sends `source.trustDomain` to ztunnel, as principals. It does
-/// from 1.30.9, 1.31.5 and 1.32.1 on (CVE-2026-145367); before, it took the
-/// condition for one about HTTP.
+/// Whether istiod sends trust domains to ztunnel, as principals. It does from
+/// 1.30.9, 1.31.5 and 1.32.1 on (CVE-2026-145367). Before, it took the condition
+/// for one about HTTP, and said nothing about the fields of a source: ztunnel
+/// got the rest of it.
 pub fn sends_trust_domains(istiod: Option<&str>) -> Option<bool> {
     let version = release(istiod)?;
     Some(match version {
@@ -116,20 +132,73 @@ pub fn sends_trust_domains(istiod: Option<&str>) -> Option<bool> {
 
 /// The condition that istiod turns into one about principals.
 pub const TRUST_DOMAIN: &str = "source.trustDomain";
+/// The fields of a source about the same.
+const TRUST_DOMAINS: &str = "trustDomains";
+const NOT_TRUST_DOMAINS: &str = "notTrustDomains";
+
+pub fn is_trust_domain(attribute: &str) -> bool {
+    [TRUST_DOMAIN, TRUST_DOMAINS, NOT_TRUST_DOMAINS].contains(&attribute)
+}
+
+/// Whether istiod can send it as the start of a principal: a wildcard has to be
+/// the end of it.
+fn fits(domain: &Value) -> bool {
+    let domain = domain.as_str().unwrap_or_default();
+    let start = domain.strip_suffix('*');
+    domain == "*"
+        || !start.unwrap_or(domain).contains('*') && !(start.is_some() && domain.contains('/'))
+}
+
+/// Takes the trust domains that ztunnel does not get out of a source, and tells
+/// which fields they were in. Aliases are not known here, and not looked at.
+fn unsent(source: &mut Map<String, Value>) -> Vec<String> {
+    let list = |source: &Map<String, Value>, key: &str| {
+        let all = source.get(key).and_then(Value::as_array);
+        all.cloned().unwrap_or_default()
+    };
+    let mut lost = Vec::new();
+    let domains = list(source, TRUST_DOMAINS);
+    let principals = list(source, "principals");
+    if !domains.is_empty() {
+        let is_of = |principal: &str| {
+            let of = |domain: &str| match domain.strip_suffix('*') {
+                Some(start) => principal.starts_with(start),
+                None => principal
+                    .strip_prefix(domain)
+                    .is_some_and(|rest| rest.starts_with('/')),
+            };
+            domains.iter().filter_map(Value::as_str).any(of)
+        };
+        let names = || principals.iter().filter_map(Value::as_str);
+        // Next to principals, it is these that are narrowed down.
+        let narrowed = principals.is_empty()
+            || names().all(|p| !p.starts_with('*') && !p.ends_with('*')) && names().any(is_of);
+        if !domains.iter().all(fits) || !narrowed {
+            source.remove(TRUST_DOMAINS);
+            if principals.is_empty() {
+                source.insert("principals".to_string(), serde_json::json!(["*"]));
+            }
+            lost.push(TRUST_DOMAINS.to_string());
+        }
+    }
+    let mut not = list(source, NOT_TRUST_DOMAINS);
+    if !not.iter().all(fits) {
+        not.retain(fits);
+        source.remove(NOT_TRUST_DOMAINS);
+        if !not.is_empty() {
+            source.insert(NOT_TRUST_DOMAINS.to_string(), Value::Array(not));
+        }
+        lost.push(NOT_TRUST_DOMAINS.to_string());
+    }
+    lost
+}
 
 /// The part of a condition about trust domains that ztunnel gets, and whether
-/// it is all of it. They are sent as the start of a principal: a wildcard has to
-/// be the end of it.
+/// it is all of it.
 fn trust_domains(condition: &Map<String, Value>) -> (Option<Map<String, Value>>, bool) {
     let list = |key: &str| {
         let all = condition.get(key).and_then(Value::as_array);
         all.cloned().unwrap_or_default()
-    };
-    let fits = |v: &Value| {
-        let domain = v.as_str().unwrap_or_default();
-        let start = domain.strip_suffix('*');
-        domain == "*"
-            || !start.unwrap_or(domain).contains('*') && !(start.is_some() && domain.contains('/'))
     };
     let (values, mut not) = (list("values"), list("notValues"));
     if values.iter().chain(&not).all(fits) {
@@ -234,6 +303,8 @@ fn read(
 ) -> Result<(Map<String, Value>, Option<Note>), Note> {
     let empty_deny = reads.empty_deny;
     let mut lost: Vec<String> = Vec::new();
+    // What istiod leaves out without a word, and what depends on its version.
+    let (mut silent, mut unsure) = (Vec::new(), Vec::new());
     // Clauses must all hold; any entry of one is enough for it.
     let mut out = rule.clone();
     let (mut emptied, mut never, mut wider) = (false, false, false);
@@ -245,14 +316,14 @@ fn read(
         if entries.is_empty() {
             continue;
         }
-        let (mut left, mut empty) = (Vec::new(), false);
+        let (mut left, mut empty, mut anyone) = (Vec::new(), false, false);
         for entry in entries {
             let mut fields = entry
                 .get(inner)
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            let before = lost.len();
+            let before = lost.len() + silent.len();
             // An empty list is the same as none.
             fields.retain(|k, v| {
                 let used = v.as_array().is_none_or(|a| !a.is_empty());
@@ -262,15 +333,31 @@ fn read(
                 }
                 used && !http
             });
+            let domains = |k: &&String| key == "from" && is_trust_domain(k);
+            let domains: Vec<String> = fields.keys().filter(domains).cloned().collect();
+            match reads.trust_domain {
+                None => unsure.extend(domains),
+                Some(false) => {
+                    fields.retain(|k, _| !domains.contains(k));
+                    silent.extend(domains);
+                }
+                Some(true) if domains.is_empty() => {}
+                Some(true) => {
+                    let unsent = unsent(&mut fields);
+                    // istiod sends no empty source then, but none at all.
+                    anyone |= !unsent.is_empty() && fields.is_empty();
+                    lost.extend(unsent);
+                }
+            }
             if fields.is_empty() {
                 empty = true;
             } else {
-                wider |= lost.len() > before;
+                wider |= lost.len() + silent.len() > before;
                 left.push(serde_json::json!({inner: fields}));
             }
         }
-        emptied |= empty;
-        if empty && empty_deny == Some(true) {
+        emptied |= empty && !anyone;
+        if anyone || deny && empty && empty_deny == Some(true) {
             out.remove(key);
             wider = true;
         } else {
@@ -278,11 +365,13 @@ fn read(
             out.insert(key.to_string(), Value::Array(left));
         }
     }
-    let (mut when, mut unsure) = (Vec::new(), false);
+    let mut when = Vec::new();
     for condition in objects(rule.get("when")) {
         let key = condition.get("key").and_then(Value::as_str).unwrap_or("?");
         if key == TRUST_DOMAIN && reads.trust_domain != Some(false) {
-            unsure |= reads.trust_domain.is_none();
+            if reads.trust_domain.is_none() {
+                unsure.push(key.to_string());
+            }
             let (left, whole) = trust_domains(condition);
             when.extend(left.map(Value::Object));
             if !whole {
@@ -303,14 +392,25 @@ fn read(
     if rule.contains_key("when") {
         out.insert("when".to_string(), Value::Array(when));
     }
-    let mut seen = BTreeSet::new();
-    lost.retain(|l| seen.insert(l.clone()));
+    if deny {
+        lost.append(&mut silent);
+    }
+    for all in [&mut lost, &mut silent, &mut unsure] {
+        let mut seen = BTreeSet::new();
+        all.retain(|l| seen.insert(l.clone()));
+    }
 
-    if unsure && (deny || lost.is_empty()) {
-        return Err(Note::Unknown(vec![TRUST_DOMAIN.to_string()]));
+    if !unsure.is_empty() && (deny || lost.is_empty()) {
+        return Err(Note::Unknown(unsure));
     }
     if lost.is_empty() {
-        return Ok((rule.clone(), None));
+        return match silent.is_empty() {
+            true => Ok((rule.clone(), None)),
+            // An ALLOW without anything left matches nobody.
+            false if never => Err(Note::Dropped(silent)),
+            false if wider => Ok((out, Some(Note::Open(silent)))),
+            false => Ok((out, Some(Note::Partial(silent)))),
+        };
     }
     match empty_deny {
         _ if !deny => Err(Note::Dropped(lost)),
@@ -429,9 +529,11 @@ pub fn ztunnel_decides(
         );
     }
     if [false, true].iter().any(|e| differ(&|of, _| of == *e)) {
-        why.push(format!(
-            "the version of istiod, which is not known, decides whether ztunnel gets {TRUST_DOMAIN}"
-        ));
+        why.push(
+            "the version of istiod, which is not known, decides whether ztunnel gets the \
+             trust domains of a rule"
+                .to_string(),
+        );
     }
     match why.is_empty() {
         true => answers.swap_remove(0).2,
@@ -815,22 +917,37 @@ fn lets_others_in(direct: &Applied, waypoints: &BTreeSet<Ref>) -> bool {
     })
 }
 
-/// Whether some rule says something that ztunnel does not read.
-pub fn reads_http(p: &AuthzPolicy) -> bool {
+/// The attributes in the rules that the latest ztunnel does not get, or does
+/// not read.
+pub fn unread(p: &AuthzPolicy) -> Vec<String> {
     let deny = p.action() == "DENY";
     let latest = Reads {
         empty_deny: Some(true),
         trust_domain: Some(true),
     };
-    let whole = |rule| matches!(read(rule, deny, latest), Ok((_, None)));
-    !objects(p.spec.get("rules")).into_iter().all(whole)
+    let lost = |rule| match read(rule, deny, latest) {
+        Ok((_, note)) => note,
+        Err(note) => Some(note),
+    };
+    let notes = objects(p.spec.get("rules")).into_iter().filter_map(lost);
+    notes.flat_map(Note::into_attributes).collect()
 }
 
-/// Whether some rule has a condition about trust domains.
+/// Whether some rule is about trust domains.
 pub fn reads_trust_domains(p: &AuthzPolicy) -> bool {
-    let rules = objects(p.spec.get("rules"));
-    let mut conditions = rules.into_iter().flat_map(|r| objects(r.get("when")));
-    conditions.any(|c| c.get("key").and_then(Value::as_str) == Some(TRUST_DOMAIN))
+    let filled = |v: &Value| v.as_array().is_some_and(|a| !a.is_empty());
+    objects(p.spec.get("rules")).into_iter().any(|rule| {
+        let condition = |c: &Map<String, Value>| {
+            let key = c.get("key").and_then(Value::as_str);
+            key.is_some_and(is_trust_domain)
+        };
+        let source = |f: &Map<String, Value>| {
+            let source = f.get("source").and_then(Value::as_object);
+            source.is_some_and(|s| s.iter().any(|(k, v)| is_trust_domain(k) && filled(v)))
+        };
+        objects(rule.get("when")).into_iter().any(condition)
+            || objects(rule.get("from")).into_iter().any(source)
+    })
 }
 
 /// What a policy is attached to: `(kind, name)`.
@@ -1077,6 +1194,93 @@ mod tests {
             of_trust_domain("DENY", &middle, new),
             "Deny anyone | source.principal = * | 1 | Wider([source.trustDomain])"
         );
+    }
+
+    /// What is left of one policy with these sources.
+    fn of_sources(action: &str, sources: Value, ztunnel_is: &str, istiod: Option<&str>) -> String {
+        let from: Vec<Value> = sources
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| json!({"source": s}))
+            .collect();
+        let all = [policy(
+            "p",
+            json!({"action": action, "rules": [{"from": from}]}),
+        )];
+        let reads = Reads::by(Some(ztunnel_is), istiod);
+        rows(&ztunnel(&all, &peer("reviews"), ROOT, reads))[0].clone()
+    }
+
+    /// An old istiod says nothing about the fields of a source, and sends the
+    /// rest of it.
+    #[rstest]
+    #[case("ALLOW", json!([{"namespaces": ["a"], "trustDomains": ["x"]}]),
+        "Allow namespace a | any | 1 | Open([trustDomains])")]
+    #[case("ALLOW", json!([{"namespaces": ["a"], "notTrustDomains": ["x"]}]),
+        "Allow namespace a | any | 1 | Open([notTrustDomains])")]
+    #[case("ALLOW", json!([{"trustDomains": ["x"]}]),
+        "Allow trust domain x | any | 1 | Dropped([trustDomains])")]
+    #[case("ALLOW", json!([{"trustDomains": ["x"]}, {"namespaces": ["a"]}]),
+        "Allow namespace a | any | 1 | Partial([trustDomains])")]
+    #[case("ALLOW", json!([{"requestPrincipals": ["j"], "trustDomains": ["x"]}]),
+        "Allow JWT j, trust domain x | any | 1 | Dropped([requestPrincipals])")]
+    #[case("DENY", json!([{"namespaces": ["a"], "trustDomains": ["x"]}]),
+        "Deny namespace a | any | 1 | Wider([trustDomains])")]
+    #[case("DENY", json!([{"trustDomains": ["x"]}]),
+        "Deny trust domain x | any | 1 | NoEffect([trustDomains])")]
+    fn an_old_istiod_leaves_trust_domains_out_of_a_source(
+        #[case] action: &str,
+        #[case] sources: Value,
+        #[case] expected: &str,
+    ) {
+        let left = of_sources(action, sources, "1.30.8", Some("1.30.8"));
+        assert_eq!(left, expected);
+    }
+
+    #[rstest]
+    #[case("ALLOW", json!([{"namespaces": ["a"], "trustDomains": ["x"]}]),
+        "Allow namespace a, trust domain x | any | 1")]
+    #[case("DENY", json!([{"notTrustDomains": ["x"]}]),
+        "Deny anyone, except trust domain x | any | 1")]
+    // One of the principals is of that trust domain.
+    #[case("ALLOW", json!([{"principals": ["x/ns/a/sa/b"], "trustDomains": ["x"]}]),
+        "Allow a/b, trust domain x | any | 1")]
+    // They cannot be told from others.
+    #[case("ALLOW", json!([{"principals": ["*/ns/a/sa/b"], "trustDomains": ["x"]}]),
+        "Allow a/b, trust domain x | any | 1 | Dropped([trustDomains])")]
+    #[case("DENY", json!([{"principals": ["*/ns/a/sa/b"], "trustDomains": ["x"]}]),
+        "Deny a/b | any | 1 | Wider([trustDomains])")]
+    #[case("ALLOW", json!([{"principals": ["y/ns/a/sa/b"], "trustDomains": ["x"]}]),
+        "Allow a/b, trust domain x | any | 1 | Dropped([trustDomains])")]
+    #[case("ALLOW", json!([{"trustDomains": ["*.x"]}]),
+        "Allow trust domain *.x | any | 1 | Dropped([trustDomains])")]
+    #[case("DENY", json!([{"trustDomains": ["*.x"]}]),
+        "Deny any workload of the mesh | any | 1 | Wider([trustDomains])")]
+    // Whatever ztunnel does with an empty one, istiod sends none.
+    #[case("DENY", json!([{"notTrustDomains": ["*.x"]}]),
+        "Deny anyone | any | 1 | Wider([notTrustDomains])")]
+    #[case("DENY", json!([{"notTrustDomains": ["*.x", "y"]}]),
+        "Deny anyone, except trust domain y | any | 1 | Wider([notTrustDomains])")]
+    fn istiod_sends_the_trust_domains_of_a_source(
+        #[case] action: &str,
+        #[case] sources: Value,
+        #[case] expected: &str,
+    ) {
+        for release in ["1.30.9", "1.32.2"] {
+            let left = of_sources(action, sources.clone(), release, Some(release));
+            assert_eq!(left, expected, "{release}");
+        }
+    }
+
+    #[rstest]
+    fn trust_domains_of_a_source_are_unknown_with_istiod(
+        #[values("ALLOW", "DENY")] action: &str,
+        #[values("x", "*.x")] domain: &str,
+    ) {
+        let source = json!([{"namespaces": ["a"], "trustDomains": [domain]}]);
+        let left = of_sources(action, source, "1.32.2", None);
+        assert!(left.ends_with("Unknown([trustDomains])"), "{left}");
     }
 
     #[rstest]

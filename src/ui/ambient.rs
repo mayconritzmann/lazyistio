@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::k8s::{DataPlane, WorkloadInfo};
 use crate::mesh::access::{Effect, Report};
 use crate::mesh::ambient::{
-    AmbientReport, Note, NotedRow, Section, Served, TRUST_DOMAIN, Unusable, Way,
+    AmbientReport, Note, NotedRow, Section, Served, Unusable, Way, is_trust_domain,
 };
 use crate::mesh::authz::Verdict;
 use crate::mesh::inbound::Ref;
@@ -253,7 +253,7 @@ fn noted_mark(r: &NotedRow) -> (&'static str, Color) {
     match &r.note {
         Some(Note::Dropped(_) | Note::NoEffect(_)) => (NO_EFFECT, theme::GRAY),
         Some(Note::Unknown(_)) => ("?", theme::YELLOW),
-        Some(Note::Wider(_) | Note::Partial(_)) | None => mark(&r.row),
+        Some(Note::Wider(_) | Note::Open(_) | Note::Partial(_)) | None => mark(&r.row),
     }
 }
 
@@ -314,15 +314,16 @@ pub(super) fn ambient_lines(app: &App, report: &AmbientReport, at: usize) -> Lin
 
 fn explained(note: &Note) -> String {
     let http = |lost: &[String]| {
-        let domains = lost.iter().any(|l| l == TRUST_DOMAIN);
-        let others: Vec<&str> = lost
+        let (domains, others): (Vec<&str>, Vec<&str>) = lost
             .iter()
             .map(String::as_str)
-            .filter(|l| *l != TRUST_DOMAIN)
-            .collect();
+            .partition(|l| is_trust_domain(l));
         let mut why = Vec::new();
-        if domains {
-            why.push(format!("ztunnel does not get {TRUST_DOMAIN} from this version of istiod, or not with these wildcards"));
+        if !domains.is_empty() {
+            why.push(format!(
+                "ztunnel does not get {} from this version of istiod, or not with these values",
+                domains.join(", ")
+            ));
         }
         if !others.is_empty() {
             why.push(format!(
@@ -339,13 +340,15 @@ fn explained(note: &Note) -> String {
         ),
         Note::NoEffect(lost) => format!("{}: this DENY has no effect", http(lost)),
         Note::Wider(lost) => format!("refuses more than it says: {}", http(lost)),
+        Note::Open(lost) => format!("lets in more than it says: {}", http(lost)),
         Note::Partial(lost) => format!(
-            "{}: only the part of this DENY shown here is enforced",
+            "{}: only the part of this rule shown here is enforced",
             http(lost)
         ),
-        Note::Unknown(lost) if lost.iter().any(|l| l == TRUST_DOMAIN) => format!(
-            "depends on the version of istiod, which is not known: older ones do not send \
-             {TRUST_DOMAIN} to ztunnel"
+        Note::Unknown(lost) if lost.iter().any(|l| is_trust_domain(l)) => format!(
+            "depends on the version of istiod, which is not known: older ones do not send {} to \
+             ztunnel",
+            lost.join(", ")
         ),
         Note::Unknown(_) => "depends on the version of ztunnel, which is not known: no effect, or \
                              refuses all it covers"
