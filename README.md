@@ -173,8 +173,7 @@ Choose a namespace, then a workload, and press `Enter`.
 | `s` | simulate a request |
 | `y` | copy what is selected |
 | `?` | help for the current screen |
-| `Esc` | go back; twice in a row with nothing left, quit |
-| `Ctrl+D` | twice in a row, quit |
+| `Esc` / `q` | go back / quit |
 
 All the keys and commands are in the [guide](docs/guide.md#keys).
 
@@ -190,8 +189,8 @@ lazyistio
 kind delete cluster --name lazyistio-lab   # when you are done
 ```
 
-`lab/up.sh --ambient` creates another one, `lazyistio-ambient`, in ambient mode and with a
-waypoint.
+`lab/up.sh --ambient` creates another one, `lazyistio-ambient`, in ambient mode, with three
+nodes and a waypoint.
 
 ## Access to the cluster
 
@@ -245,6 +244,7 @@ lazyistio is young. It is tested on [these versions of Istio](#versions-of-istio
 cargo run
 cargo test                                 # no cluster needed
 lab/up.sh && cargo test e2e -- --ignored   # the whole app, against the lab cluster
+lab/up.sh --ambient && cargo test live_ambient -- --ignored   # the same in ambient mode
 cargo clippy --all-targets
 ```
 

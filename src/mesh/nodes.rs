@@ -86,6 +86,19 @@ pub fn checks(all: &Nodes) -> Vec<(Level, String)> {
             format!("a node without them is not told: unable to list nodes: {why}"),
         ));
     }
+    let asked = all.nodes.iter().filter(|n| n.pods.is_some()).count();
+    let ready = |n: &&NodeAgents| n.ztunnel.as_ref().is_some_and(|z| z.ready);
+    let not_asked = (all.nodes.iter().filter(ready))
+        .filter(|n| n.pods.is_none())
+        .count();
+    if not_asked > 0 {
+        out.push((
+            Level::Info,
+            format!(
+                "pods are counted on {asked} nodes: the other {not_asked} ztunnels were not asked"
+            ),
+        ));
+    }
     if let Some(why) = &all.cni_unread {
         out.push((
             Level::Info,
@@ -112,10 +125,14 @@ pub fn checks(all: &Nodes) -> Vec<(Level, String)> {
     };
     let version = versions.first().filter(|_| versions.len() == 1);
     let version = version.map_or(String::new(), |v| format!(" · ztunnel {v}"));
+    let on = match not_asked {
+        0 => String::new(),
+        _ => format!(" on {asked} of them"),
+    };
     out.push((
         level,
         format!(
-            "{fine} of {} nodes are fine · {carried} pods in ambient mode{version}",
+            "{fine} of {} nodes are fine · {carried} pods in ambient mode{on}{version}",
             all.nodes.len()
         ),
     ));
@@ -150,6 +167,32 @@ mod tests {
         });
         assert_eq!(found[0], (Level::Warning, "a: z-a restarted 1 time".into()));
         assert_eq!(found[2].0, Level::Ok);
+    }
+
+    #[test]
+    fn the_ones_that_were_not_asked_are_told() {
+        let node = |name: &str, pods| NodeAgents {
+            node: name.into(),
+            ztunnel: agent("z", true, 0),
+            cni: agent("c", true, 0),
+            pods,
+        };
+        let found = checks(&Nodes {
+            nodes: vec![
+                node("a", Some(Ok((5, 0)))),
+                node("b", None),
+                node("c", None),
+            ],
+            ..Nodes::default()
+        });
+        let text: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(
+            text,
+            [
+                "pods are counted on 1 nodes: the other 2 ztunnels were not asked",
+                "3 of 3 nodes are fine · 5 pods in ambient mode on 1 of them · ztunnel 1.29.4"
+            ]
+        );
     }
 
     #[test]

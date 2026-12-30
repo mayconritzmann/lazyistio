@@ -1,6 +1,6 @@
 //! The ztunnel of the node of a pod: its state and its log.
 
-use super::pods::{ISTIO_PROXY_CONTAINER, WorkloadInfo, pod_facts, pods_anywhere};
+use super::pods::{ISTIO_PROXY_CONTAINER, WorkloadInfo, pod_facts, ztunnels_on};
 use super::proxy::envoy_admin;
 use crate::mesh::ztunnel::{self, View};
 use anyhow::{Context, Result, anyhow};
@@ -18,10 +18,9 @@ const MAX_TAIL: i64 = 20_000;
 /// `(namespace, name)` of the one that carries the traffic of a pod.
 async fn ztunnel_of(client: &Client, w: &WorkloadInfo, near: &str) -> Result<(String, String)> {
     let node = w.enrolment.node.as_str();
-    let pods = pods_anywhere(client, "app=ztunnel", near).await;
+    let pods = ztunnels_on(client, node, near).await;
     pods.map_err(|e| anyhow!(e))?
         .into_iter()
-        .filter(|p| p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(node))
         .find_map(|p| Some((p.metadata.namespace.clone()?, pod_facts(p)?.name)))
         .with_context(|| format!("no ztunnel is running on node {node}"))
 }

@@ -14,6 +14,7 @@
 //! - CUSTOM policies delegate to an external service, so their outcome is
 //!   unknown; AUDIT never affects the decision.
 
+use crate::mesh::ambient::TRUST_DOMAIN;
 use crate::mesh::describe::{conditions, inline, objects, when_text};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -83,6 +84,8 @@ pub struct Peer {
     /// Has a sidecar or runs in ambient mode. Outside the mesh a source has no
     /// identity and a target enforces nothing.
     pub in_mesh: bool,
+    /// Of its identity, when known.
+    pub trust_domain: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,7 +431,7 @@ fn rule_holds(rule: &Map<String, Value>, source: &Peer, call: &Call, policy_ns: 
     let to = some_of("to", "operation", &|f| operation_holds(f, call));
     let when = objects(rule.get("when"))
         .into_iter()
-        .map(|w| when_holds(w, call));
+        .map(|w| when_holds(w, source, call));
     Holds::all([from, to].into_iter().chain(when))
 }
 
@@ -492,11 +495,25 @@ fn operation_holds(fields: &Map<String, Value>, call: &Call) -> Holds {
     }))
 }
 
-fn when_holds(when: &Map<String, Value>, call: &Call) -> Holds {
+fn when_holds(when: &Map<String, Value>, source: &Peer, call: &Call) -> Holds {
     let key = when.get("key").and_then(Value::as_str).unwrap_or("");
     let lists = ["values", "notValues"]
         .into_iter()
         .filter_map(|k| Some((k, when.get(k)?)));
+    if key == TRUST_DOMAIN && !call.any_caller {
+        return Holds::all(lists.map(|(list, values)| {
+            let negative = list == "notValues";
+            if !source.in_mesh {
+                return Holds::when(negative);
+            }
+            let domain = source.trust_domain.as_deref();
+            // One that does not match can still be an alias of one that does.
+            match domain.is_some_and(|d| strings(values).any(|p| string_match(p, d))) {
+                true => Holds::when(!negative),
+                false => Holds::Maybe(when_text(when)),
+            }
+        }));
+    }
     let name = key
         .strip_prefix("request.headers[")
         .and_then(|k| k.strip_suffix(']'));
@@ -541,6 +558,7 @@ mod tests {
             service_account: sa.into(),
             labels: BTreeMap::from([("app".to_string(), app.to_string())]),
             in_mesh: true,
+            trust_domain: None,
         }
     }
 

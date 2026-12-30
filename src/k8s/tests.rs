@@ -7,7 +7,7 @@ use super::discover::discover;
 use super::gateways::fetch_gateways;
 use super::inbound::fetch_inbound;
 use super::istioctl::{analyze_args, proxy_status_args};
-use super::istiod::fetch_control_plane;
+use super::istiod::{fetch_control_plane, fetch_nodes};
 use super::namespaces::{
     INJECTION_ENABLED, Injection, LABEL_DATAPLANE_MODE, LABEL_INJECTION, injection_from_labels,
     is_ambient,
@@ -861,8 +861,8 @@ async fn istiod_replicas_fail_one_by_one() {
 }
 
 async fn nodes_with(respond: fn(&str) -> Option<serde_json::Value>) -> crate::mesh::nodes::Nodes {
-    let reading = fetch_control_plane(fake_api(respond), "istio-system", 15014).await;
-    reading.unwrap().ambient.unwrap()
+    let nodes = fetch_nodes(fake_api(respond), "istio-system").await;
+    nodes.unwrap()
 }
 
 fn agents_api(path: &str) -> Option<serde_json::Value> {
@@ -914,6 +914,35 @@ async fn an_istio_cni_that_cannot_be_listed_is_told() {
     .await;
     assert_eq!(found.cni_unread, None);
     assert!(found.nodes[0].cni.is_some());
+}
+
+/// A big cluster: some ztunnels are asked, and one that is not ready never is.
+#[tokio::test]
+async fn only_some_ztunnels_are_asked_for_their_metrics() {
+    let nodes = nodes_with(|path| {
+        if path.contains("app%3Dztunnel") {
+            let pod = |i: usize| {
+                let ready = if i == 0 { "False" } else { "True" };
+                json!({"metadata": {"name": format!("ztunnel-{i:03}"), "namespace": "istio-system"},
+                    "spec": {"nodeName": format!("node-{i:03}")},
+                    "status": {"phase": "Running", "podIP": "10.0.0.1",
+                        "conditions": [{"type": "Ready", "status": ready}]}})
+            };
+            items((0..300).map(pod).collect())
+        } else {
+            agents_api(path)
+        }
+    })
+    .await;
+    let all = nodes.nodes.iter().filter(|n| n.ztunnel.is_some());
+    assert_eq!(all.count(), 300);
+    let asked: Vec<&str> = nodes
+        .nodes
+        .iter()
+        .filter(|n| n.pods.is_some())
+        .map(|n| n.node.as_str())
+        .collect();
+    assert_eq!((asked.len(), asked[0]), (16, "node-001"));
 }
 
 /// The server keeps the connection open, as a port-forward does for a while.
@@ -1042,10 +1071,16 @@ async fn ambient_evidence_is_gathered() {
             "containers": [{"name": "istio-proxy", "image": format!("istio/ztunnel:{tag}")}]}})
         };
         match path.split('?').next().unwrap_or("") {
-            "/api/v1/pods" if path.contains("app%3Dztunnel") => items(serde_json::json!([
+            // Only the one of the node of the pod is asked for.
+            "/api/v1/pods"
+                if path.contains("app%3Dztunnel")
+                    && path.contains("fieldSelector=spec.nodeName%3Dnode-1") =>
+            {
+                items(serde_json::json!([
                 ztunnel("node-2", "1.31.6"),
                 ztunnel("node-1", "1.29.4-distroless")
-            ])),
+            ]))
+            }
             "/apis/gateway.networking.k8s.io/v1/namespaces/infra/gateways" => {
                 items(serde_json::json!([{"metadata": {"name": "shared", "namespace": "infra"},
                     "spec": {"gatewayClassName": "istio-waypoint"}}]))
@@ -1171,6 +1206,8 @@ async fn live_ambient_access_agrees_with_requests() {
             .unwrap();
         String::from_utf8_lossy(&out.stdout).to_string()
     };
+    let deploy = super::cluster::fetch_istiod(client.clone(), ISTIO_SYSTEM, "istiod").await;
+    let istiod = deploy.version.as_deref();
     let read = async |w: &super::pods::WorkloadInfo| {
         assert_eq!(w.data_plane(true), DataPlane::Ambient);
         let (ns, root) = ("default", ISTIO_SYSTEM);
@@ -1182,8 +1219,12 @@ async fn live_ambient_access_agrees_with_requests() {
             service_account: w.service_account.clone(),
             labels: w.labels.clone(),
             in_mesh: true,
+            trust_domain: None,
         };
-        (report(&policies.await.unwrap().0, &peer, &ev, root), ev)
+        (
+            report(&policies.await.unwrap().0, &peer, &ev, root, istiod),
+            ev,
+        )
     };
 
     // The waypoint refuses curl, and the IP of the pod goes around it.
@@ -1227,8 +1268,9 @@ async fn live_ambient_access_agrees_with_requests() {
         !refuses,
         "{note:?}"
     );
-    let expected = if refuses { "000" } else { "200" };
-    for from in ["default", "legacy"] {
+    // The sidecar of the caller answers for the connection that is refused.
+    let expected = |refused| if refuses { refused } else { "200" };
+    for (from, expected) in [("default", expected("000")), ("legacy", expected("503"))] {
         let url = format!("http://{}:9080/health", w.ip);
         assert_eq!(ask(from, &url), expected, "from {from}");
     }

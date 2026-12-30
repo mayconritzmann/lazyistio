@@ -4,7 +4,6 @@
 //! Istio 1.29. A metric that is not there reads as zero, which is also how
 //! istiod treats counters that never moved.
 
-use super::nodes::Nodes;
 use super::time;
 use std::collections::BTreeMap;
 
@@ -209,8 +208,6 @@ pub struct Reading {
     /// Unix seconds.
     pub at: i64,
     pub replicas: Vec<Replica>,
-    /// `None` when there is no ztunnel, and so no ambient mode.
-    pub ambient: Option<Nodes>,
 }
 
 impl Reading {
@@ -627,11 +624,7 @@ broken{
 
     #[test]
     fn readings_are_compared_by_replica() {
-        let at = |at, replicas| Reading {
-            at,
-            replicas,
-            ambient: None,
-        };
+        let at = |at, replicas| Reading { at, replicas };
         let before = at(
             0,
             vec![
@@ -666,7 +659,6 @@ broken{
         let reading = Reading {
             at: 0,
             replicas: vec![replica("a", text), replica("b", text)],
-            ambient: None,
         };
         let found = checks(&reading.total(), None, 0);
         assert_eq!(

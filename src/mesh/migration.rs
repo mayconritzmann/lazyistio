@@ -3,7 +3,7 @@
 //! From the pages of Istio on ambient mode: L7 features, L4 policy, and
 //! migrating from sidecars.
 
-use super::ambient::reads_http;
+use super::ambient::{reads_http, reads_trust_domains};
 use super::analyze::{AnalyzeMessage, Severity};
 use super::authz::AuthzPolicy;
 use super::inbound::gateways_of;
@@ -49,6 +49,8 @@ pub struct Place {
     pub gateways: Vec<BTreeMap<String, String>>,
     /// Labels of the pods that are no gateway.
     pub apps: Vec<BTreeMap<String, String>>,
+    /// Whether istiod sends trust domains to ztunnel, when its version tells.
+    pub trust_domain: Option<bool>,
 }
 
 impl Place {
@@ -123,6 +125,14 @@ pub fn check<'a>(
         }
         let text = |key: &str| manifest["metadata"][key].as_str().unwrap_or_default();
         let about = format!("{kind} {}/{}", text("namespace"), text("name"));
+        if place.trust_domain == Some(false) && kind == "AuthorizationPolicy" {
+            let policy = AuthzPolicy::from_manifest(manifest);
+            if !policy.is_attached() && reads_trust_domains(&policy) {
+                let message = "it is about source.trustDomain, which this version of istiod does not send to ztunnel: an ALLOW rule is dropped, and a DENY one may have no effect";
+                add(Severity::Error, ATTACH, about, message);
+                continue;
+            }
+        }
         if let Some((severity, code, message)) = finding(kind, manifest) {
             add(severity, code, about, message);
         }
@@ -291,6 +301,23 @@ mod tests {
         let message = &found[0].message;
         assert!(message.contains("may refuse everything"), "{message}");
         assert!(message.contains("may get in"), "{message}");
+    }
+
+    #[rstest]
+    #[case(Some(false), "source.trustDomain")]
+    #[case(Some(true), "ztunnel enforces it")]
+    #[case(None, "ztunnel enforces it")]
+    fn trust_domains_need_a_recent_istiod(#[case] sent: Option<bool>, #[case] expected: &str) {
+        let place = Place {
+            trust_domain: sent,
+            ..Place::default()
+        };
+        let manifest = json!({"metadata": {"namespace": "a", "name": "b"}, "spec": {"rules": [
+            {"when": [{"key": "source.trustDomain", "values": ["cluster.local"]}]}]}});
+        let policy = [("AuthorizationPolicy", &manifest)];
+        let found = check(&place, policy.into_iter());
+        assert_eq!(found.len(), 1);
+        assert!(found[0].message.contains(expected), "{found:?}");
     }
 
     #[rstest]

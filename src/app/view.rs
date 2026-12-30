@@ -1,11 +1,12 @@
 //! What is selected, filtered and visible.
 
-use super::{App, LOGS_TAB, ROUTES_TAB};
+use super::{App, ClusterState, LOGS_TAB, ROUTES_TAB};
 use crate::k8s::{self, DataPlane, IstioResource, WorkloadInfo};
 use crate::mesh::authz::Peer;
 use crate::mesh::diagnose;
 use crate::mesh::envoy::{self, EndpointEntry, RouteRow};
 use crate::mesh::inbound::{self, Origin, TableRow};
+use crate::mesh::mtls;
 use crate::palette::KINDS;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
@@ -272,12 +273,32 @@ impl App {
         self.is_ambient(w) || w.is_waypoint()
     }
 
+    /// Its version tells what it sends to ztunnel.
+    pub(super) fn istiod_version(&self) -> Option<&str> {
+        match &self.cluster {
+            ClusterState::Loaded(info) => info.istiod.version.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Of the mesh, as the certificate of the open pod has it.
+    pub(super) fn trust_domain(&self) -> Option<String> {
+        let secrets = match (&self.envoy, self.ztunnel.value()) {
+            (Some(envoy), _) => &envoy.secrets,
+            (None, Some(ztunnel)) => &ztunnel.secrets,
+            (None, None) => return None,
+        };
+        let own = secrets.iter().find(|s| s.name == mtls::IDENTITY)?;
+        own.certs.first()?.trust_domain().map(String::from)
+    }
+
     pub fn as_peer(&self, w: &WorkloadInfo) -> Peer {
         Peer {
             namespace: w.namespace.clone(),
             service_account: w.service_account.clone(),
             labels: w.labels.clone(),
             in_mesh: w.has_sidecar || self.is_ambient(w),
+            trust_domain: self.trust_domain(),
         }
     }
 

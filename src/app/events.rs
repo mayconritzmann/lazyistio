@@ -13,6 +13,7 @@ use crate::mesh::envoy::{EnvoyView, RouteRow, destinations};
 use crate::mesh::gateway::Gateway;
 use crate::mesh::inbound::{Inbound, Ref};
 use crate::mesh::istiod::Reading;
+use crate::mesh::nodes::Nodes;
 use crate::mesh::xds::ProxyStatus;
 use crate::mesh::ztunnel;
 use ratatui::widgets::ListState;
@@ -80,6 +81,8 @@ pub enum AppEvent {
     },
     Registry(anyhow::Result<RegistryReading>),
     ControlPlane(anyhow::Result<Reading>),
+    /// ztunnel and istio-cni on each node, in ambient mode.
+    Nodes(Option<Nodes>),
     /// Diagnosis of the open request, matched by `id`.
     Diagnosed {
         id: u64,
@@ -323,6 +326,7 @@ impl App {
             AppEvent::GatewayRoutes { id, result } => self.set_gateway_routes(id, result),
             AppEvent::Registry(result) => self.set_registry(result),
             AppEvent::ControlPlane(result) => self.set_control_plane(result),
+            AppEvent::Nodes(nodes) => self.set_nodes(nodes),
             AppEvent::Diagnosed { id, diagnosis } => {
                 if let Some(request) = self.request.as_mut().filter(|r| r.id == id) {
                     request.diagnosis = Some(diagnosis);

@@ -6,7 +6,6 @@ use crate::palette::{self, Command, Names, Suggestion};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
-use std::time::{Duration, Instant};
 
 const PAGE: i32 = 15;
 
@@ -22,13 +21,6 @@ pub(super) fn step(state: &mut ListState, len: usize, delta: i32) {
     };
     state.select(Some(next));
 }
-
-/// The keys that quit when pressed twice, as the hint calls them.
-const ESC: &str = "esc";
-const CTRL_D: &str = "ctrl+d";
-
-/// How long the first press waits for the one that quits.
-const QUIT_WINDOW: Duration = Duration::from_secs(2);
 
 impl App {
     /// Show one kind of resource, or all. True if that changes anything.
@@ -396,38 +388,20 @@ impl App {
         false
     }
 
-    /// Forget a request to quit that was not repeated. True when there was one.
-    pub fn expire_quit(&mut self, now: Instant) -> bool {
-        self.quit_asked
-            .take_if(|(_, at)| now.saturating_duration_since(*at) >= QUIT_WINDOW)
-            .is_some()
-    }
-
     /// Handle a key press. True quits the app.
     pub fn on_key(&mut self, key: KeyEvent) -> bool {
         self.notice = None;
-        let now = Instant::now();
-        self.expire_quit(now);
-        let asked = self.quit_asked.take().map(|(key, _)| key);
-        // The splash has nothing to navigate yet, nothing to lose, and no room
-        // for the hint.
-        let ready = !self.starting() || self.config_cursor.is_some();
-        if key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            if !ready || asked == Some(CTRL_D) {
-                return true;
-            }
-            self.quit_asked = Some((CTRL_D, now));
-            return false;
-        }
         if self.prompt.is_some() {
             return self.on_prompt_key(key);
         }
-        if !ready && key.code != KeyCode::Esc {
+        // The splash has nothing to navigate yet.
+        let ready = !self.starting() || self.config_cursor.is_some();
+        if !ready && !matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
             return false;
         }
         match key.code {
-            KeyCode::Esc if !ready || asked == Some(ESC) => return true,
-            KeyCode::Esc => self.quit_asked = (!self.close_top()).then_some((ESC, now)),
+            KeyCode::Char('q') => return true,
+            KeyCode::Esc => return !self.close_top(),
             KeyCode::Char('?') if self.help.is_some() => {
                 self.close_help();
             }

@@ -10,7 +10,6 @@ use crate::mesh::nodes::{Agent, NodeAgents, Nodes};
 use crate::mesh::registry::Registry;
 use crate::mesh::xds::{ProxyStatus, parse_syncz};
 use anyhow::{Context, Result, bail};
-use futures::StreamExt;
 use k8s_openapi::api::core::v1::{Node, Pod, PodStatus};
 use kube::Client;
 use kube::api::{Api, ListParams};
@@ -35,29 +34,25 @@ pub async fn fetch_control_plane(client: Client, namespace: &str, port: u16) -> 
     let read = pods
         .into_iter()
         .map(|pod| read_replica(client.clone(), namespace, port, pod));
-    let (mut replicas, ambient) = tokio::join!(
-        futures::future::join_all(read),
-        fetch_nodes(&client, namespace)
-    );
+    let mut replicas = futures::future::join_all(read).await;
     replicas.sort_by(|a, b| a.name.cmp(&b.name));
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    Ok(Reading {
-        at,
-        replicas,
-        ambient,
-    })
+    Ok(Reading { at, replicas })
 }
 
 /// Of ztunnel; it cannot be changed.
 const ZTUNNEL_METRICS: u16 = 15020;
 
-/// Big clusters have a ztunnel on each of thousands of nodes.
-const AT_ONCE: usize = 16;
+/// Big clusters have a ztunnel on each of thousands of nodes: only these many
+/// are asked for their metrics, all at once.
+const ASKED: usize = 16;
 
-/// The ztunnel and the istio-cni of each node.
-async fn fetch_nodes(client: &Client, near: &str) -> Option<Nodes> {
+/// The ztunnel and the istio-cni of each node. `None` when there is no ztunnel,
+/// and so no ambient mode. `near` is the namespace of istiod.
+pub async fn fetch_nodes(client: Client, near: &str) -> Option<Nodes> {
+    let client = &client;
     let every: Api<Node> = Api::all(client.clone());
     let query = ListParams::default().match_any();
     let (ztunnels, cnis, listed) = tokio::join!(
@@ -84,19 +79,21 @@ async fn fetch_nodes(client: &Client, near: &str) -> Option<Nodes> {
         }
         Err(e) => unlisted = Some(e.to_string()),
     }
-    let ask: Vec<_> = ztunnels
-        .iter()
-        .map(|p| {
-            let ns = p.metadata.namespace.clone();
-            let name = p.metadata.name.clone().unwrap_or_default();
-            carried(client.clone(), ns.unwrap_or_else(|| near.into()), name)
-        })
-        .collect();
-    let answers: Vec<_> = futures::stream::iter(ask).buffered(AT_ONCE).collect().await;
-    for (pod, answer) in ztunnels.iter().zip(answers) {
-        let agent = agent_of(pod);
-        // One that is not ready is told already.
-        let pods = agent.ready.then_some(answer);
+    let mut agents: Vec<_> = ztunnels.iter().map(|p| (p, agent_of(p))).collect();
+    // One that is not ready is told already.
+    agents.sort_by_key(|(p, agent)| (!agent.ready, node_of(p)));
+    let ask = agents.iter().take(ASKED).filter(|(_, agent)| agent.ready);
+    let ask = ask.map(|(p, agent)| {
+        let ns = p.metadata.namespace.clone();
+        carried(
+            client.clone(),
+            ns.unwrap_or_else(|| near.into()),
+            agent.pod.clone(),
+        )
+    });
+    let mut answers = futures::future::join_all(ask).await.into_iter();
+    for (pod, agent) in agents {
+        let pods = answers.next();
         let node = out.entry(node_of(pod)).or_default();
         // While one replaces another, the one that works counts.
         if node.ztunnel.as_ref().is_none_or(|known| !known.ready) {

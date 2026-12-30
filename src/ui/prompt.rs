@@ -84,11 +84,6 @@ pub(super) fn render_prompt(frame: &mut Frame, app: &App, prompt: &Prompt, main:
 
 /// Key hints for what the focused panel can do right now.
 pub(super) fn render_hints(frame: &mut Frame, app: &mut App, area: Rect) {
-    if let Some((key, _)) = app.quit_asked {
-        let line = fg(format!(" press {key} again to quit"), theme::YELLOW);
-        frame.render_widget(Paragraph::new(Line::from(line)), area);
-        return;
-    }
     if let Some(notice) = &app.notice {
         let line = match notice {
             Ok(text) => fg(format!(" ✓ {text}"), theme::GREEN),
@@ -238,7 +233,7 @@ pub(super) fn hints(app: &mut App) -> Vec<(String, String)> {
         ("tab", "panel"),
         ("r", "refresh"),
         ("?", "help"),
-        ("ctrl+d", "quit"),
+        ("q", "quit"),
     ]);
     keys.into_iter()
         .map(|(k, a)| (k.to_string(), a.to_string()))

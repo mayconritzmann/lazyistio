@@ -72,7 +72,7 @@ impl App {
                 let id = (w.namespace.clone(), name.to_string());
                 ambient::waypoint_report(policies, &id, ev, root)
             }
-            None => ambient::report(policies, &self.as_peer(w), ev, root),
+            None => ambient::report(policies, &self.as_peer(w), ev, root, self.istiod_version()),
         };
         for section in &mut report.sections {
             section.applied.rows.retain(|r| self.passes_filter(&r.row));
@@ -175,6 +175,7 @@ impl App {
                 host_network: on_host.map(|w| w.name.clone()).collect(),
                 gateways: gateways.map(|w| w.labels.clone()).collect(),
                 apps: apps.map(|w| w.labels.clone()).collect(),
+                trust_domain: ambient::sends_trust_domains(self.istiod_version()),
             }
         });
         self.analysis.findings = place

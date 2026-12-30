@@ -13,8 +13,8 @@ Everything lazyistio shows and how it gets there. For an overview, see the
 
 | Key                 | Action                                  |
 | ------------------- | --------------------------------------- |
-| `Ctrl+D`            | twice in a row, quit; also while typing |
-| `Esc`               | close what is open, clear filters; twice in a row with nothing left, quit |
+| `q`                 | quit                                    |
+| `Esc`               | close what is open, clear filters, quit |
 | `e`                 | Routes: switch between Outbound and Inbound |
 | `r`                 | refresh (re-fetch resources)            |
 | `Tab` / `→`         | next panel                              |
@@ -168,6 +168,10 @@ from its image: it refuses everything from 1.31.6 in 1.31, from 1.32.2 in 1.32,
 and from 1.33 on; before, it has no effect. When the version cannot be read, the
 rule is marked `?`.
 
+`source.trustDomain` gets to ztunnel from Istio 1.30.9, 1.31.5 and 1.32.1 on: istiod
+turns it into principals. Before, istiod treats it as HTTP. Here it is the version of
+istiod that counts. A wildcard other than `*` or one at the end is not sent either.
+
 Rules that ztunnel does not apply are marked `○`, and the box says why. Policies
 without any effect are listed on top: `CUSTOM` and `AUDIT` for ztunnel, dry runs,
 and the ones attached to something without a waypoint. It also warns when:
@@ -201,7 +205,8 @@ mistaken for current ones.
 - Ambient data plane, when there is a ztunnel: nodes where ztunnel or istio-cni is
   missing, not ready or restarted, pods that ztunnel is still waiting for, and its
   versions. A node without any of the two can only be told with permission to list
-  nodes, and a missing istio-cni with permission to list pods where it runs.
+  nodes, and a missing istio-cni with permission to list pods where it runs. The
+  nodes are read apart from istiod, and only 16 ztunnels are asked for their pods.
 - Activity: pushes by type, what triggered them, what istiod received.
 - Configuration conflicts istiod had to resolve, and resources its webhook
   rejected.

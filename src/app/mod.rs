@@ -203,8 +203,6 @@ pub struct App {
     /// Why some or all resources of the namespace could not be read.
     pub resources_err: Option<String>,
     pub prompt: Option<Prompt>,
-    /// The key that asked to quit, and when: the same one soon after quits.
-    pub quit_asked: Option<(&'static str, Instant)>,
     pub detail_scroll: u16,
     pub envoy: Option<EnvoyView>,
     pub envoy_err: Option<String>,
@@ -311,7 +309,6 @@ impl App {
             explain: Explain::default(),
             help: None,
             prompt: None,
-            quit_asked: None,
             detail_scroll: 0,
             envoy: None,
             envoy_err: None,

@@ -2,9 +2,12 @@
 //!
 //! They need `lab/up.sh --ambient`, and run with
 //! `cargo test live_ambient -- --ignored`. The current context has to be that
-//! cluster. They only read, and send GETs between the pods of the lab.
+//! cluster. They send GETs between the pods of the lab, and one of them breaks
+//! the ztunnel of a node for a while. What ztunnel does with some policies
+//! depends on the version of Istio, and so does what is expected.
 
 use crate::e2e::Lazyistio;
+use crate::mesh::ambient::Reads;
 use std::process::Command;
 use std::time::Duration;
 
@@ -24,11 +27,18 @@ fn kubectl(args: &[&str]) -> String {
 
 /// HTTP status that a GET from the curl of `ns` gets.
 fn get(ns: &str, url: &str) -> String {
+    get_from(ns, "curl", url)
+}
+
+/// `000` when there is no answer: ztunnel closes the connection it refuses. A
+/// sidecar or a waypoint in the middle turns that into a 503.
+fn get_from(ns: &str, deployment: &str, url: &str) -> String {
+    let deployment = format!("deploy/{deployment}");
     let curl = [
         "exec",
         "-n",
         ns,
-        "deploy/curl",
+        &deployment,
         "-c",
         "curl",
         "--",
@@ -43,6 +53,63 @@ fn get(ns: &str, url: &str) -> String {
         url,
     ];
     kubectl(&curl)
+}
+
+/// What the Istio of the lab makes of policies.
+fn reads() -> Reads {
+    let tag = |kind: &str| {
+        let image = "jsonpath={.spec.template.spec.containers[0].image}";
+        let image = kubectl(&["get", kind, "-n", "istio-system", "-o", image]);
+        let tag = image.rsplit_once(':').map(|(_, tag)| tag.to_string());
+        tag.expect("a version in the image")
+    };
+    let reads = Reads::by(Some(&tag("ds/ztunnel")), Some(&tag("deploy/istiod")));
+    assert!(reads.empty_deny.is_some() && reads.trust_domain.is_some());
+    reads
+}
+
+/// The ztunnel of the control plane, which carries no pod of the lab, replaced
+/// by one that cannot start.
+struct WithoutOneZtunnel {
+    node: String,
+}
+
+impl WithoutOneZtunnel {
+    fn new() -> Self {
+        let node = kubectl(&[
+            "get",
+            "nodes",
+            "-l",
+            "node-role.kubernetes.io/control-plane",
+            "-o",
+            "jsonpath={.items[0].metadata.name}",
+        ]);
+        assert!(!node.is_empty());
+        let out = Self { node };
+        // Only the pod that is deleted gets the new image.
+        Self::patch(r#"{"spec":{"updateStrategy":{"type":"OnDelete","rollingUpdate":null}}}"#);
+        let broken = "istio-proxy=localhost/not-there:1";
+        kubectl(&["set", "image", "ds/ztunnel", "-n", "istio-system", broken]);
+        let on_node = format!("--field-selector=spec.nodeName={}", out.node);
+        let ztunnel = ["-n", "istio-system", "-l", "app=ztunnel", &on_node];
+        kubectl(&[&["delete", "pod"], &ztunnel[..]].concat());
+        out
+    }
+
+    fn patch(patch: &str) {
+        kubectl(&["patch", "ds/ztunnel", "-n", "istio-system", "-p", patch]);
+    }
+}
+
+impl Drop for WithoutOneZtunnel {
+    fn drop(&mut self) {
+        let ds = ["ds/ztunnel", "-n", "istio-system"];
+        kubectl(&[&["rollout", "undo"], &ds[..]].concat());
+        Self::patch(
+            r#"{"spec":{"updateStrategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}}}"#,
+        );
+        kubectl(&[&["rollout", "status", "--timeout=120s"], &ds[..]].concat());
+    }
 }
 
 fn pod(ns: &str, app: &str) -> String {
@@ -163,6 +230,17 @@ async fn a_waypoint_shows_its_own_routes_and_endpoints() {
 #[ignore = "requires live cluster: kind-lazyistio-ambient"]
 async fn the_simulation_of_an_ambient_pod_agrees_with_requests() {
     let mut app = on("default", "curl").await;
+    let reads = reads();
+    // Its DENY is only about HTTP. The waypoint is who gets refused.
+    let ratings = match reads.empty_deny {
+        Some(true) => ("503", "refused by the ztunnel of ratings"),
+        _ => ("200", "The request reaches ratings"),
+    };
+    // Without a waypoint, the caller itself is.
+    let trusted = match reads.trust_domain {
+        Some(true) => ("200", "The request reaches trusted"),
+        _ => ("000", "refused by the ztunnel of trusted"),
+    };
     let cases = [
         (
             "reviews:9080/reviews/0",
@@ -174,7 +252,14 @@ async fn the_simulation_of_an_ambient_pod_agrees_with_requests() {
             "503",
             "refused by the ztunnel of details",
         ),
-        ("ratings:9080/health", "200", "The request reaches ratings"),
+        ("ratings:9080/health", ratings.0, ratings.1),
+        (
+            "ratings-web:80/health",
+            "403",
+            "403: ratings-web :80 denies the request",
+        ),
+        ("open.direct:9080/health", "200", "The request reaches open"),
+        ("trusted.direct:9080/health", trusted.0, trusted.1),
         (
             "ratings:1234/",
             "000",
@@ -198,7 +283,38 @@ async fn the_nodes_and_the_migration_are_checked() {
     println!("{}", app.see(&["To ambient mode", "ENROLL"]).await);
     app.press("\x1b:istiod\n");
     let screen = app
-        .see(&["Ambient data plane", "nodes are fine", "ztunnel 1."])
+        .see(&["Ambient data plane", "3 of 3 nodes are fine", "ztunnel 1."])
         .await;
     println!("{screen}");
+}
+
+#[tokio::test]
+#[ignore = "requires live cluster: kind-lazyistio-ambient"]
+async fn strict_mtls_refuses_who_is_outside_the_mesh() {
+    let url = "http://productpage.default:9080/health";
+    let mut app = on("default", "productpage").await;
+    app.press("5");
+    let policy = "only mTLS is accepted (PA/default/productpage-strict)";
+    let refused = "callers outside the mesh are refused";
+    println!("{}", app.see(&[policy, refused]).await);
+    assert_eq!(get("default", url), "200");
+    assert_eq!(get("legacy", url), "200");
+    assert_eq!(get_from("default", "outside", url), "000");
+}
+
+#[tokio::test]
+#[ignore = "requires live cluster: kind-lazyistio-ambient"]
+async fn a_node_without_a_ready_ztunnel_is_told() {
+    let mut app = on("default", "curl").await;
+    let broken = WithoutOneZtunnel::new();
+    app.press(":istiod\n");
+    let lost = "is not ready: its pods in ambient mode have no traffic";
+    let node = format!("✗ {}: ztunnel-", broken.node);
+    let screen = app.see(&[&node, lost, "2 of 3 nodes are fine"]).await;
+    println!("{screen}");
+    // The others go on.
+    assert_eq!(get("default", "http://open.direct:9080/health"), "200");
+    drop(broken);
+    app.press("r");
+    app.see(&["3 of 3 nodes are fine"]).await;
 }

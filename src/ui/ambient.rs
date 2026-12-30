@@ -8,7 +8,9 @@ use super::theme;
 use crate::app::App;
 use crate::k8s::{DataPlane, WorkloadInfo};
 use crate::mesh::access::{Effect, Report};
-use crate::mesh::ambient::{AmbientReport, Note, NotedRow, Section, Served, Unusable, Way};
+use crate::mesh::ambient::{
+    AmbientReport, Note, NotedRow, Section, Served, TRUST_DOMAIN, Unusable, Way,
+};
 use crate::mesh::authz::Verdict;
 use crate::mesh::inbound::Ref;
 use crate::mesh::mtls::{Accepts, Mode};
@@ -311,7 +313,25 @@ pub(super) fn ambient_lines(app: &App, report: &AmbientReport, at: usize) -> Lin
 }
 
 fn explained(note: &Note) -> String {
-    let http = |lost: &[String]| format!("ztunnel does not read HTTP ({})", lost.join(", "));
+    let http = |lost: &[String]| {
+        let domains = lost.iter().any(|l| l == TRUST_DOMAIN);
+        let others: Vec<&str> = lost
+            .iter()
+            .map(String::as_str)
+            .filter(|l| *l != TRUST_DOMAIN)
+            .collect();
+        let mut why = Vec::new();
+        if domains {
+            why.push(format!("ztunnel does not get {TRUST_DOMAIN} from this version of istiod, or not with these wildcards"));
+        }
+        if !others.is_empty() {
+            why.push(format!(
+                "ztunnel does not read HTTP ({})",
+                others.join(", ")
+            ));
+        }
+        why.join(", and ")
+    };
     match note {
         Note::Dropped(lost) => format!(
             "{}: this ALLOW is dropped, and what it lists is refused",
@@ -322,6 +342,10 @@ fn explained(note: &Note) -> String {
         Note::Partial(lost) => format!(
             "{}: only the part of this DENY shown here is enforced",
             http(lost)
+        ),
+        Note::Unknown(lost) if lost.iter().any(|l| l == TRUST_DOMAIN) => format!(
+            "depends on the version of istiod, which is not known: older ones do not send \
+             {TRUST_DOMAIN} to ztunnel"
         ),
         Note::Unknown(_) => "depends on the version of ztunnel, which is not known: no effect, or \
                              refuses all it covers"

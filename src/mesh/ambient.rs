@@ -39,7 +39,8 @@ const HTTP_OPERATION: [&str; 6] = [
     "notPaths",
 ];
 
-/// Why ztunnel does not apply a rule as written, with the HTTP attributes in it.
+/// Why ztunnel does not apply a rule as written, with the attributes it does
+/// not get: the ones about HTTP, and [`TRUST_DOMAIN`] from an old istiod.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     /// An ALLOW rule that is left out.
@@ -50,7 +51,7 @@ pub enum Note {
     Wider(Vec<String>),
     /// A DENY rule of which only some alternatives are applied.
     Partial(Vec<String>),
-    /// `NoEffect` or `Wider`: the version of ztunnel is not known.
+    /// The version of ztunnel, or of istiod, decides, and it is not known.
     Unknown(Vec<String>),
 }
 
@@ -71,12 +72,88 @@ pub struct Applied {
     pub ignored: Vec<(String, String)>,
 }
 
-/// Whether a DENY match with nothing left in it matches everything. That was
-/// changed in 1.31.6 and 1.32.2; before, it matched nothing. `None` when the
-/// version does not tell.
-pub fn empty_deny_matches(version: Option<&str>) -> Option<bool> {
+/// What the versions in use make of a policy. `None` when they do not tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Reads {
+    /// See [`empty_deny_matches`].
+    pub empty_deny: Option<bool>,
+    /// See [`sends_trust_domains`].
+    pub trust_domain: Option<bool>,
+}
+
+impl Reads {
+    pub fn by(ztunnel: Option<&str>, istiod: Option<&str>) -> Self {
+        Self {
+            empty_deny: empty_deny_matches(ztunnel),
+            trust_domain: sends_trust_domains(istiod),
+        }
+    }
+}
+
+/// Whether a DENY match with nothing left in it matches everything. ztunnel
+/// changed that in 1.31.6 and 1.32.2; before, it matched nothing.
+pub fn empty_deny_matches(ztunnel: Option<&str>) -> Option<bool> {
+    let version = release(ztunnel)?;
+    Some(match version {
+        (1, 31, patch) => patch >= 6,
+        (1, 32, patch) => patch >= 2,
+        version => version >= (1, 33, 0),
+    })
+}
+
+/// Whether istiod sends `source.trustDomain` to ztunnel, as principals. It does
+/// from 1.30.9, 1.31.5 and 1.32.1 on (CVE-2026-145367); before, it took the
+/// condition for one about HTTP.
+pub fn sends_trust_domains(istiod: Option<&str>) -> Option<bool> {
+    let version = release(istiod)?;
+    Some(match version {
+        (1, 30, patch) => patch >= 9,
+        (1, 31, patch) => patch >= 5,
+        (1, 32, patch) => patch >= 1,
+        version => version >= (1, 33, 0),
+    })
+}
+
+/// The condition that istiod turns into one about principals.
+pub const TRUST_DOMAIN: &str = "source.trustDomain";
+
+/// The part of a condition about trust domains that ztunnel gets, and whether
+/// it is all of it. They are sent as the start of a principal: a wildcard has to
+/// be the end of it.
+fn trust_domains(condition: &Map<String, Value>) -> (Option<Map<String, Value>>, bool) {
+    let list = |key: &str| {
+        let all = condition.get(key).and_then(Value::as_array);
+        all.cloned().unwrap_or_default()
+    };
+    let fits = |v: &Value| {
+        let domain = v.as_str().unwrap_or_default();
+        let start = domain.strip_suffix('*');
+        domain == "*"
+            || !start.unwrap_or(domain).contains('*') && !(start.is_some() && domain.contains('/'))
+    };
+    let (values, mut not) = (list("values"), list("notValues"));
+    if values.iter().chain(&not).all(fits) {
+        return (Some(condition.clone()), true);
+    }
+    not.retain(fits);
+    let mut left = condition.clone();
+    left.insert("notValues".to_string(), Value::Array(not.clone()));
+    if !values.iter().all(fits) {
+        // Any identity will do, and there is one key for both lists.
+        if not.is_empty() {
+            let any = serde_json::json!({"key": "source.principal", "values": ["*"]});
+            return (any.as_object().cloned(), false);
+        }
+        left.insert("values".to_string(), serde_json::json!(["*"]));
+    }
+    let empty = values.is_empty() && not.is_empty();
+    ((!empty).then_some(left), false)
+}
+
+/// `None` for what is not a release, and for the ones before it: whether they
+/// were cut before or after a change, the name does not say.
+fn release(version: Option<&str>) -> Option<(u32, u32, u32)> {
     let (number, suffix) = version?.split_once('-').unwrap_or((version?, ""));
-    // Cut before or after the change: the name does not say.
     if ["alpha", "beta", "rc"]
         .iter()
         .any(|p| suffix.starts_with(p))
@@ -87,11 +164,7 @@ pub fn empty_deny_matches(version: Option<&str>) -> Option<bool> {
     let [major, minor, patch] = parts[..] else {
         return None;
     };
-    Some(match (major, minor) {
-        (1, 31) => patch >= 6,
-        (1, 32) => patch >= 2,
-        version => version >= (1, 33),
-    })
+    Some((major, minor, patch))
 }
 
 /// A policy as ztunnel has it. Rules keep their place in the original.
@@ -114,12 +187,7 @@ struct Received {
     ignored: Vec<(String, String)>,
 }
 
-fn receive(
-    policies: &[AuthzPolicy],
-    target: &Peer,
-    root: &str,
-    empty_deny: Option<bool>,
-) -> Received {
+fn receive(policies: &[AuthzPolicy], target: &Peer, root: &str, reads: Reads) -> Received {
     let mut out = Received::default();
     for p in policies.iter().filter(|p| p.covers(target, root)) {
         let why = match p.action() {
@@ -135,7 +203,7 @@ fn receive(
         let deny = p.action() == "DENY";
         let (mut rules, mut kept, mut dead) = (Vec::new(), Vec::new(), Vec::new());
         for (i, rule) in objects(p.spec.get("rules")).into_iter().enumerate() {
-            match read(rule, deny, empty_deny) {
+            match read(rule, deny, reads) {
                 Ok((rule, note)) => {
                     kept.push(Value::Object(rule));
                     rules.push((i + 1, note));
@@ -162,8 +230,9 @@ fn with_rules(p: &AuthzPolicy, rules: Vec<Value>) -> AuthzPolicy {
 fn read(
     rule: &Map<String, Value>,
     deny: bool,
-    empty_deny: Option<bool>,
+    reads: Reads,
 ) -> Result<(Map<String, Value>, Option<Note>), Note> {
+    let empty_deny = reads.empty_deny;
     let mut lost: Vec<String> = Vec::new();
     // Clauses must all hold; any entry of one is enough for it.
     let mut out = rule.clone();
@@ -209,9 +278,19 @@ fn read(
             out.insert(key.to_string(), Value::Array(left));
         }
     }
-    let mut when = Vec::new();
+    let (mut when, mut unsure) = (Vec::new(), false);
     for condition in objects(rule.get("when")) {
         let key = condition.get("key").and_then(Value::as_str).unwrap_or("?");
+        if key == TRUST_DOMAIN && reads.trust_domain != Some(false) {
+            unsure |= reads.trust_domain.is_none();
+            let (left, whole) = trust_domains(condition);
+            when.extend(left.map(Value::Object));
+            if !whole {
+                lost.push(key.to_string());
+                wider = true;
+            }
+            continue;
+        }
         if L4_CONDITIONS.contains(&key) {
             when.push(Value::Object(condition.clone()));
         } else {
@@ -227,6 +306,9 @@ fn read(
     let mut seen = BTreeSet::new();
     lost.retain(|l| seen.insert(l.clone()));
 
+    if unsure && (deny || lost.is_empty()) {
+        return Err(Note::Unknown(vec![TRUST_DOMAIN.to_string()]));
+    }
     if lost.is_empty() {
         return Ok((rule.clone(), None));
     }
@@ -241,13 +323,8 @@ fn read(
 
 /// Who gets to the pod through its ztunnel. Callers have an identity even with
 /// a PeerAuthentication of `DISABLE`: HBONE always carries one.
-pub fn ztunnel(
-    policies: &[AuthzPolicy],
-    target: &Peer,
-    root: &str,
-    empty_deny: Option<bool>,
-) -> Applied {
-    let received = receive(policies, target, root, empty_deny);
+pub fn ztunnel(policies: &[AuthzPolicy], target: &Peer, root: &str, reads: Reads) -> Applied {
+    let received = receive(policies, target, root, reads);
     let sent: Vec<&AuthzPolicy> = received.policies.iter().map(|s| &s.policy).collect();
     let report = access::callers_of(&sent, true, true);
     let noted = |mut row: Row| {
@@ -299,9 +376,9 @@ pub fn ztunnel_access(
     source: &Peer,
     target: &Peer,
     root: &str,
-    empty_deny: Option<bool>,
+    reads: Reads,
 ) -> Verdict {
-    let received = receive(policies, target, root, empty_deny);
+    let received = receive(policies, target, root, reads);
     let sent: Vec<&AuthzPolicy> = received.policies.iter().map(|s| &s.policy).collect();
     authz::access_by(&sent, source).verdict
 }
@@ -313,10 +390,10 @@ pub fn ztunnel_decides(
     target: &Peer,
     call: &Call,
     root: &str,
-    version: Option<&str>,
+    reads: Reads,
 ) -> Decision {
-    let decide = |empty_deny: bool| {
-        let received = receive(policies, target, root, Some(empty_deny));
+    let decide = |reads: Reads| {
+        let received = receive(policies, target, root, reads);
         let enforced = received.policies.iter().map(|sent| {
             let kept = objects(sent.policy.spec.get("rules"));
             Enforced {
@@ -326,20 +403,39 @@ pub fn ztunnel_decides(
         });
         authz::decide_by(enforced, source, call)
     };
-    match empty_deny_matches(version) {
-        Some(known) => decide(known),
-        None => {
-            let (before, after) = (decide(false), decide(true));
-            if before == after {
-                before
-            } else {
-                Decision::Depends(vec![
-                    "the version of ztunnel, which is not known, decides what a DENY rule about \
-                     HTTP does"
-                        .to_string(),
-                ])
-            }
+    // What is not known matters when it changes the answer.
+    let either = |known: Option<bool>| known.map_or(vec![false, true], |known| vec![known]);
+    let mut answers = Vec::new();
+    for empty_deny in either(reads.empty_deny) {
+        for trust_domain in either(reads.trust_domain) {
+            let answer = decide(Reads {
+                empty_deny: Some(empty_deny),
+                trust_domain: Some(trust_domain),
+            });
+            answers.push((empty_deny, trust_domain, answer));
         }
+    }
+    let differ = |same: &dyn Fn(bool, bool) -> bool| {
+        let mut some = answers.iter().filter(|(e, t, _)| same(*e, *t));
+        let first = some.next().map(|(_, _, answer)| answer);
+        some.any(|(_, _, answer)| Some(answer) != first)
+    };
+    let mut why = Vec::new();
+    if [false, true].iter().any(|t| differ(&|_, of| of == *t)) {
+        why.push(
+            "the version of ztunnel, which is not known, decides what a DENY rule about \
+             HTTP does"
+                .to_string(),
+        );
+    }
+    if [false, true].iter().any(|e| differ(&|of, _| of == *e)) {
+        why.push(format!(
+            "the version of istiod, which is not known, decides whether ztunnel gets {TRUST_DOMAIN}"
+        ));
+    }
+    match why.is_empty() {
+        true => answers.swap_remove(0).2,
+        false => Decision::Depends(why),
     }
 }
 
@@ -608,8 +704,15 @@ pub struct AmbientReport {
 
 /// Who can call a pod in ambient mode. `policies` are those of its namespace
 /// and of the root one.
-pub fn report(policies: &[AuthzPolicy], pod: &Peer, ev: &Evidence, root: &str) -> AmbientReport {
-    let empty_deny = empty_deny_matches(ev.ztunnel_version.as_deref());
+/// `istiod`: its version.
+pub fn report(
+    policies: &[AuthzPolicy],
+    pod: &Peer,
+    ev: &Evidence,
+    root: &str,
+    istiod: Option<&str>,
+) -> AmbientReport {
+    let reads = Reads::by(ev.ztunnel_version.as_deref(), istiod);
     let mut out = AmbientReport::default();
     let mut services: Vec<&(Ref, Labels)> = ev.services.iter().collect();
     services.sort_by(|a, b| a.0.cmp(&b.0));
@@ -637,7 +740,7 @@ pub fn report(policies: &[AuthzPolicy], pod: &Peer, ev: &Evidence, root: &str) -
                     out.ingress_skips.push(service.clone());
                 }
                 let itself = waypoint_identity(&id);
-                let answer = ztunnel_access(policies, &itself, pod, root, empty_deny);
+                let answer = ztunnel_access(policies, &itself, pod, root, reads);
                 identities.insert(id.clone());
                 out.sections.push(Section {
                     way: Way::Waypoint {
@@ -650,7 +753,7 @@ pub fn report(policies: &[AuthzPolicy], pod: &Peer, ev: &Evidence, root: &str) -
             }
         }
     }
-    let direct = ztunnel(policies, pod, root, empty_deny);
+    let direct = ztunnel(policies, pod, root, reads);
     out.bypass = !identities.is_empty() && lets_others_in(&direct, &identities);
     out.sections.push(Section {
         way: Way::Direct,
@@ -715,8 +818,19 @@ fn lets_others_in(direct: &Applied, waypoints: &BTreeSet<Ref>) -> bool {
 /// Whether some rule says something that ztunnel does not read.
 pub fn reads_http(p: &AuthzPolicy) -> bool {
     let deny = p.action() == "DENY";
-    let whole = |rule| matches!(read(rule, deny, Some(true)), Ok((_, None)));
+    let latest = Reads {
+        empty_deny: Some(true),
+        trust_domain: Some(true),
+    };
+    let whole = |rule| matches!(read(rule, deny, latest), Ok((_, None)));
     !objects(p.spec.get("rules")).into_iter().all(whole)
+}
+
+/// Whether some rule has a condition about trust domains.
+pub fn reads_trust_domains(p: &AuthzPolicy) -> bool {
+    let rules = objects(p.spec.get("rules"));
+    let mut conditions = rules.into_iter().flat_map(|r| objects(r.get("when")));
+    conditions.any(|c| c.get("key").and_then(Value::as_str) == Some(TRUST_DOMAIN))
 }
 
 /// What a policy is attached to: `(kind, name)`.
@@ -839,6 +953,7 @@ mod tests {
             service_account: sa.into(),
             labels: [("app".to_string(), "reviews".to_string())].into(),
             in_mesh: true,
+            trust_domain: None,
         }
     }
 
@@ -865,7 +980,11 @@ mod tests {
             .enumerate()
             .map(|(i, s)| policy(&format!("p{i}"), s.clone()))
             .collect();
-        rows(&ztunnel(&all, &peer("reviews"), ROOT, empty_deny))
+        let reads = Reads {
+            empty_deny,
+            trust_domain: Some(true),
+        };
+        rows(&ztunnel(&all, &peer("reviews"), ROOT, reads))
     }
 
     #[rstest]
@@ -886,6 +1005,129 @@ mod tests {
     ) {
         assert_eq!(empty_deny_matches(Some(version)), expected);
         assert_eq!(empty_deny_matches(None), None);
+    }
+
+    #[rstest]
+    #[case("1.29.10", Some(false))]
+    #[case("1.30.8", Some(false))]
+    #[case("1.30.9", Some(true))]
+    #[case("1.31.4", Some(false))]
+    #[case("1.31.5-distroless", Some(true))]
+    #[case("1.32.0", Some(false))]
+    #[case("1.32.1", Some(true))]
+    #[case("1.33.0", Some(true))]
+    #[case("1.33.0-beta.1", None)]
+    #[case("latest", None)]
+    fn the_release_decides_whether_trust_domains_are_sent(
+        #[case] version: &str,
+        #[case] expected: Option<bool>,
+    ) {
+        assert_eq!(sends_trust_domains(Some(version)), expected);
+        assert_eq!(sends_trust_domains(None), None);
+    }
+
+    /// What is left of one policy that is all about a trust domain.
+    fn of_trust_domain(action: &str, values: &Value, reads: Reads) -> String {
+        let when = json!([{"when": [{"key": "source.trustDomain", "values": values}]}]);
+        let all = [policy("p", json!({"action": action, "rules": when}))];
+        rows(&ztunnel(&all, &peer("reviews"), ROOT, reads))[0].clone()
+    }
+
+    #[test]
+    fn trust_domains_follow_the_version_of_istiod() {
+        let local = json!(["cluster.local"]);
+        let by = |istiod| Reads::by(Some("1.32.2"), istiod);
+        assert_eq!(
+            of_trust_domain("ALLOW", &local, by(Some("1.32.2"))),
+            "Allow anyone | source.trustDomain = cluster.local | 1"
+        );
+        assert_eq!(
+            of_trust_domain("DENY", &local, by(Some("1.32.2"))),
+            "Deny anyone | source.trustDomain = cluster.local | 1"
+        );
+        assert!(
+            of_trust_domain("ALLOW", &local, by(Some("1.29.10")))
+                .ends_with("Dropped([source.trustDomain])")
+        );
+        // istiod leaves it out, and ztunnel makes everything of nothing.
+        assert_eq!(
+            of_trust_domain("DENY", &local, by(Some("1.32.0"))),
+            "Deny anyone | any | 1 | Wider([source.trustDomain])"
+        );
+        let old = Reads::by(Some("1.29.10"), Some("1.29.10"));
+        assert!(of_trust_domain("DENY", &local, old).ends_with("NoEffect([source.trustDomain])"));
+        for action in ["ALLOW", "DENY"] {
+            assert!(
+                of_trust_domain(action, &local, by(None))
+                    .ends_with("Unknown([source.trustDomain])")
+            );
+        }
+    }
+
+    /// istiod sends them as the start of a principal.
+    #[test]
+    fn some_wildcards_of_trust_domains_cannot_be_sent() {
+        let new = Reads::by(Some("1.32.2"), Some("1.32.2"));
+        for whole in [json!(["*"]), json!(["cluster.*"])] {
+            assert!(!of_trust_domain("ALLOW", &whole, new).contains("Dropped"));
+        }
+        let middle = json!(["*.example"]);
+        assert!(of_trust_domain("ALLOW", &middle, new).ends_with("Dropped([source.trustDomain])"));
+        assert_eq!(
+            of_trust_domain("DENY", &middle, new),
+            "Deny anyone | source.principal = * | 1 | Wider([source.trustDomain])"
+        );
+    }
+
+    #[rstest]
+    #[case(Some("cluster.local"), "1.32.2", Decision::Allowed(Some(("default/p".into(), 1))))]
+    #[case(Some("cluster.local"), "1.29.10", Decision::Denied(None))]
+    fn a_trust_domain_decides_a_connection(
+        #[case] domain: Option<&str>,
+        #[case] version: &str,
+        #[case] expected: Decision,
+    ) {
+        let when = json!([{"when": [{"key": "source.trustDomain", "values": ["cluster.local"]}]}]);
+        let policies = [policy("p", json!({"rules": when}))];
+        let call = Call {
+            method: "GET",
+            host: "reviews",
+            path: "/",
+            any_caller: false,
+            port: Some(9080),
+            header: &|_| None,
+        };
+        let from = |domain: Option<&str>| Peer {
+            trust_domain: domain.map(String::from),
+            ..peer("web")
+        };
+        let decide = |from: &Peer, v| {
+            ztunnel_decides(
+                &policies,
+                from,
+                &peer("reviews"),
+                &call,
+                ROOT,
+                Reads::by(Some("1.32.2"), v),
+            )
+        };
+        assert_eq!(decide(&from(domain), Some(version)), expected);
+        // Another may be an alias of it, and one that is not known may be any.
+        for other in [Some("other"), None] {
+            let decision = decide(&from(other), Some("1.32.2"));
+            assert!(matches!(decision, Decision::Depends(_)), "{decision:?}");
+        }
+        let unknown = decide(&from(domain), None);
+        let Decision::Depends(why) = unknown else {
+            panic!("{unknown:?}");
+        };
+        assert!(why[0].contains("version of istiod"), "{why:?}");
+        // Without mTLS there is none.
+        let plain = Peer {
+            in_mesh: false,
+            ..from(domain)
+        };
+        assert_eq!(decide(&plain, Some("1.32.2")), Decision::Denied(None));
     }
 
     #[test]
@@ -1005,7 +1247,7 @@ mod tests {
             policy("log", json!({"action": "AUDIT", "rules": rule})),
             dry,
         ];
-        let got = ztunnel(&all, &peer("reviews"), ROOT, Some(true));
+        let got = ztunnel(&all, &peer("reviews"), ROOT, Reads::default());
         let ignored: Vec<_> = got
             .ignored
             .iter()
@@ -1028,7 +1270,12 @@ mod tests {
     #[test]
     fn attached_policies_are_not_for_ztunnel() {
         let spec = json!({"targetRefs": [{"kind": "Service", "name": "reviews"}], "action": "DENY", "rules": [{}]});
-        let got = ztunnel(&[policy("p", spec)], &peer("reviews"), ROOT, Some(true));
+        let got = ztunnel(
+            &[policy("p", spec)],
+            &peer("reviews"),
+            ROOT,
+            Reads::default(),
+        );
         assert!(got.ignored.is_empty());
         assert_eq!(rows(&got), ["Allow anyone | any | 0"]);
     }
@@ -1042,7 +1289,13 @@ mod tests {
                 .collect();
             let spec = json!({"rules": [{"from": [{"source": {"principals": names}}]}]});
             let from = peer("waypoint");
-            ztunnel_access(&[policy("p", spec)], &from, &peer("reviews"), ROOT, None)
+            ztunnel_access(
+                &[policy("p", spec)],
+                &from,
+                &peer("reviews"),
+                ROOT,
+                Reads::default(),
+            )
         };
         assert_eq!(only(&["productpage"]), Verdict::Denied);
         assert_eq!(only(&["productpage", "waypoint"]), Verdict::Allowed);
@@ -1162,7 +1415,7 @@ mod tests {
     #[test]
     fn waypoints_that_are_not_used() {
         let mut ev = evidence();
-        let why = |ev: &Evidence| report(&[], &peer("reviews"), ev, ROOT).unusable;
+        let why = |ev: &Evidence| report(&[], &peer("reviews"), ev, ROOT, None).unusable;
         let only = |why| vec![(id("default", "waypoint"), why)];
         assert_eq!(why(&ev), []);
         ev.gateways[0].has_address = false;
@@ -1172,7 +1425,7 @@ mod tests {
         // Not being able to tell is not the same as it not being there.
         ev.unread_gateways.insert("default".into());
         assert_eq!(why(&ev), only(Unusable::Unread));
-        let report = report(&[], &peer("reviews"), &ev, ROOT);
+        let report = report(&[], &peer("reviews"), &ev, ROOT, None);
         assert_eq!(report.sections.len(), 1);
         assert!(!report.bypass);
     }
@@ -1184,7 +1437,7 @@ mod tests {
         ev.services.push((id("default", "beta"), other));
         ev.gateways.push(gateway("default", "canary"));
         let to_canary = policy("p", to("Gateway", "canary", json!([])));
-        let report = report(&[to_canary], &peer("reviews"), &ev, ROOT);
+        let report = report(&[to_canary], &peer("reviews"), &ev, ROOT, None);
         let ways: Vec<_> = report.sections.iter().map(|s| s.way.clone()).collect();
         let way = |gw: &str, service: &str| Way::Waypoint {
             id: id("default", gw),
@@ -1225,7 +1478,7 @@ mod tests {
             from_root,
             dry,
         ];
-        let report = report(&all, &peer("reviews"), &ev, ROOT);
+        let report = report(&all, &peer("reviews"), &ev, ROOT, None);
         let [by_service, by_ip, _] = &report.sections[..] else {
             panic!("{report:?}")
         };
@@ -1252,7 +1505,13 @@ mod tests {
     fn the_waypoint_must_get_in_too() {
         let ev = evidence();
         let get = |accounts: &[&str]| {
-            let report = report(&[policy("p", only(accounts))], &peer("reviews"), &ev, ROOT);
+            let report = report(
+                &[policy("p", only(accounts))],
+                &peer("reviews"),
+                &ev,
+                ROOT,
+                None,
+            );
             (report.sections[0].waypoint_gets_in, report.bypass)
         };
         assert_eq!(get(&["productpage"]), (Some(Verdict::Denied), true));
@@ -1267,7 +1526,7 @@ mod tests {
     fn a_waypoint_can_be_bypassed_unless_others_are_refused() {
         let bypass = |specs: &[Value]| {
             let all: Vec<_> = specs.iter().map(|s| policy("p", s.clone())).collect();
-            report(&all, &peer("reviews"), &evidence(), ROOT).bypass
+            report(&all, &peer("reviews"), &evidence(), ROOT, None).bypass
         };
         assert!(bypass(&[]));
         // Nobody gets in, so nobody goes around it.
@@ -1286,7 +1545,7 @@ mod tests {
         ];
         let mut ev = evidence();
         let names = |ev: &Evidence| {
-            let found = report(&all, &peer("reviews"), ev, ROOT).unbound;
+            let found = report(&all, &peer("reviews"), ev, ROOT, None).unbound;
             found.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
         };
         assert_eq!(names(&ev), ["default/b"]);
@@ -1321,7 +1580,17 @@ mod tests {
             port: Some(9080),
             header: &|_| None,
         };
-        let decide = |v| ztunnel_decides(&policies, &peer("web"), &peer("reviews"), &call, ROOT, v);
+        let decide = |v| {
+            let reads = Reads::by(v, v);
+            ztunnel_decides(
+                &policies,
+                &peer("web"),
+                &peer("reviews"),
+                &call,
+                ROOT,
+                reads,
+            )
+        };
         assert_eq!(decide(Some(version)), expected);
         // Without the version, only what does not depend on it is told.
         match action {

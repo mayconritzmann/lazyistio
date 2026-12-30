@@ -1,6 +1,8 @@
 //! Gathers what [`crate::mesh::ambient`] needs about a pod in ambient mode.
 
-use super::pods::{WorkloadInfo, pods_anywhere, proxy_container_image, proxy_version_from_image};
+use super::pods::{
+    WorkloadInfo, pods_anywhere, proxy_container_image, proxy_version_from_image, ztunnels_on,
+};
 use super::proxy::fetch_cluster_names;
 use super::resources::{GATEWAY_API, fetch_dynamic_crd_objects, list_kind, list_kind_in, to_map};
 use crate::mesh::ambient::{Evidence, Labels, Served, WaypointGateway, wanted_waypoint};
@@ -247,20 +249,29 @@ async fn ztunnel_version(
     node: &str,
     near: &str,
 ) -> Result<Option<String>, String> {
-    ztunnel_versions(client, near)
+    ztunnel_versions(client, &[node].into(), near)
         .await?
         .remove(node)
         .ok_or_else(|| format!("version of ztunnel: no pod of it found on node {node}"))
 }
 
-/// The same for every node that has one.
+/// With more nodes than these, a list of every ztunnel takes less.
+const FEW_NODES: usize = 8;
+
+/// The same for each of these nodes that has one.
 pub(super) async fn ztunnel_versions(
     client: &Client,
+    nodes: &BTreeSet<&str>,
     near: &str,
 ) -> Result<BTreeMap<String, Option<String>>, String> {
-    let pods = pods_anywhere(client, "app=ztunnel", near)
-        .await
-        .map_err(|e| format!("version of ztunnel: {e}"))?;
+    let pods = if nodes.len() > FEW_NODES {
+        pods_anywhere(client, "app=ztunnel", near).await
+    } else {
+        let each = nodes.iter().map(|node| ztunnels_on(client, node, near));
+        let each = futures::future::try_join_all(each).await;
+        each.map(|pods| pods.into_iter().flatten().collect())
+    };
+    let pods = pods.map_err(|e| format!("version of ztunnel: {e}"))?;
     let of = |spec: PodSpec| {
         let version = proxy_version_from_image(proxy_container_image(&spec));
         Some((spec.node_name?, version))

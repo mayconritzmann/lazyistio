@@ -30,7 +30,7 @@ pub struct SimulationEvidence {
     pub gateway: Option<Result<WorkloadInfo, String>>,
     /// What else decides for each Service with pods in ambient mode.
     pub ambient: BTreeMap<Ref, ambient::Evidence>,
-    /// Version of the ztunnel of each node, when some pod is in ambient mode.
+    /// Version of the ztunnel of each node with some of the pods in ambient mode.
     pub ztunnels: BTreeMap<String, Option<String>>,
 }
 
@@ -113,7 +113,9 @@ pub async fn gather_simulation(
             return BTreeMap::new();
         }
         // Why it failed is already told by the ones above.
-        let versions = ztunnel_versions(&client, &istiod_namespace).await;
+        let all = pods.iter().flatten().flatten().filter(is_ambient);
+        let nodes = all.map(|w| w.enrolment.node.as_str()).collect();
+        let versions = ztunnel_versions(&client, &nodes, &istiod_namespace).await;
         versions.unwrap_or_default()
     };
     let (found, ztunnels) = tokio::join!(futures::future::join_all(gather), versions);

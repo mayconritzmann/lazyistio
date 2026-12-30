@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Recreate the lazyistio lab: kind cluster + Istio (demo profile) + bookinfo.
 # NODE_IMAGE picks the version of Kubernetes, as in kindest/node:v1.34.3.
-# With --ambient, another cluster with the ambient profile and a waypoint.
+# With --ambient, another cluster with the ambient profile, three nodes and a waypoint.
 # Teardown: kind delete cluster --name lazyistio-lab (or lazyistio-ambient)
 set -euo pipefail
 
@@ -23,7 +23,9 @@ done
 if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   echo "cluster '$CLUSTER' already exists — skipping kind create"
 else
-  kind create cluster --name "$CLUSTER" ${NODE_IMAGE:+--image "$NODE_IMAGE"}
+  CONFIG=()
+  [ "$MODE" = "ambient" ] && CONFIG=(--config "$LAB_DIR/ambient-kind.yaml")
+  kind create cluster --name "$CLUSTER" ${NODE_IMAGE:+--image "$NODE_IMAGE"} ${CONFIG[@]+"${CONFIG[@]}"}
 fi
 
 kubectl config use-context "$CTX" >/dev/null
@@ -42,6 +44,7 @@ if [ "$MODE" = "ambient" ]; then
   echo "== waiting for the rollouts =="
   kubectl --context "$CTX" wait deploy --all -n default --for=condition=Available --timeout=300s
   kubectl --context "$CTX" wait deploy --all -n legacy --for=condition=Available --timeout=300s
+  kubectl --context "$CTX" wait deploy --all -n direct --for=condition=Available --timeout=300s
   echo "done. context: $CTX"
   exit 0
 fi

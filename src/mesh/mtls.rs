@@ -30,6 +30,13 @@ impl Cert {
             .map(String::as_str)
             .find(|n| n.starts_with("spiffe://"))
     }
+
+    pub fn trust_domain(&self) -> Option<&str> {
+        self.spiffe_id()?
+            .strip_prefix("spiffe://")?
+            .split('/')
+            .next()
+    }
 }
 
 /// A TLS secret Envoy uses. Private keys never leave the proxy: Envoy redacts

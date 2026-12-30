@@ -481,7 +481,7 @@ async fn screens_show_what_matters(
     row(&screen, "▸ product");
     row(&screen, "✗ NO SIDECAR");
     row(&screen, "VS  ");
-    row(&screen, "ctrl+d quit");
+    row(&screen, "q quit");
     // The active tab is always spelled out.
     let (full, short) = TABS[tab];
     assert!(screen.contains(full) || screen.contains(short), "{screen}");
@@ -904,7 +904,7 @@ async fn screens_of_a_request(
         row(&screen, "503 UH  GET /reviews/0");
         row(&screen, "Subset v3 selects no pods");
         row(&screen, "✗ endpoints    0/1 healthy");
-        row(&screen, "ctrl+d quit");
+        row(&screen, "q quit");
     } else {
         row(&screen, "no_healthy_upstream");
         row(&screen, "request id");
@@ -980,7 +980,7 @@ async fn screens_of_a_resource(
     row(&screen, if tab == 0 { "created" } else { "apiVersion: " });
     row(&screen, "1 Details  2 YAML");
     row(&screen, "esc close");
-    row(&screen, "ctrl+d quit");
+    row(&screen, "q quit");
 }
 
 #[tokio::test]
@@ -1014,7 +1014,7 @@ async fn open_resource_follows_the_cursor_and_closes_to_the_workload() {
         &draw(&mut app, 120, 36),
         " productpage-v1-54bb874995-r4t6h ",
     );
-    // Nothing left to close: Esc asks to quit from here.
+    // Nothing left to close: Esc quits from here.
     assert!(!app.close_resource());
 }
 
@@ -1479,8 +1479,7 @@ async fn a_refresh_keeps_the_screen_and_the_splash_takes_no_keys() {
     let focus = app.focus;
     assert!(!press(&mut app, "\t3:y"));
     assert!(app.focus == focus && app.detail_tab == 0 && app.prompt.is_none());
-    assert!(!press(&mut app, "q"));
-    assert!(press(&mut app, "\x1b"));
+    assert!(press(&mut app, "q"));
 }
 
 /// The settings view open, storing in a file of its own.
@@ -1804,7 +1803,7 @@ async fn resources_are_separated_by_kind() {
     assert!(!press(&mut app, "\x1b"));
     assert!(!press(&mut app, "\x1b"));
     assert_eq!(app.resource_kind, None);
-    assert!(press(&mut app, "\x1b\x1b"));
+    assert!(press(&mut app, "\x1b"));
 
     press(&mut app, ":ef\n");
     row(&draw(&mut app, 120, 50), "no EnvoyFilter in this namespace");
@@ -2103,7 +2102,7 @@ async fn pushes_can_be_narrowed_opened_and_copied() {
     assert!(!press(&mut app, "\x1b"));
     assert_eq!(app.pushed_kind, None);
     assert!(!draw(&mut app, 120, 36).contains("rejected"));
-    assert!(press(&mut app, "\x1b\x1b"));
+    assert!(press(&mut app, "\x1b"));
 }
 
 const CALM: &str = "\
@@ -2145,7 +2144,6 @@ async fn screens_of_istiod(#[values((80, 24), (120, 36), (180, 50))] (w, h): (u1
             replica("istiod-7d4b9c6f8-k2x9p", Ok(text)),
             replica("istiod-7d4b9c6f8-w8r4z", Err("no answer in 10s")),
         ],
-        ambient: None,
     };
     app.apply(AppEvent::ControlPlane(Ok(reading(1_800_000_000, CALM))));
     let screen = draw(&mut app, w, h);
@@ -2207,7 +2205,6 @@ async fn istiod_is_read_only_when_asked() {
     app.apply(AppEvent::ControlPlane(Ok(Reading {
         at: 0,
         replicas: vec![replica("istiod-1", Ok(CALM))],
-        ambient: None,
     })));
     press(&mut app, "r");
     assert_eq!(read(&app), 2);
@@ -3975,87 +3972,6 @@ async fn a_deny_without_effect_is_no_caveat() {
     );
 }
 
-#[tokio::test]
-async fn esc_twice_quits() {
-    use std::time::{Duration, Instant};
-
-    const AGAIN: &str = "press esc again to quit";
-    let mut app = app();
-    for (w, h) in [(80, 24), (120, 36)] {
-        assert!(!press(&mut app, "\x1b"));
-        row(&draw(&mut app, w, h), AGAIN);
-
-        // Too late: the hint goes away, and the next Esc is a first one.
-        let now = Instant::now();
-        assert!(!app.expire_quit(now));
-        assert!(app.expire_quit(now + Duration::from_secs(3)));
-        assert!(!app.expire_quit(now + Duration::from_secs(3)));
-        assert!(!draw(&mut app, w, h).contains(AGAIN));
-    }
-
-    // Any other key does what it always does, and the count starts over.
-    let focus = app.focus;
-    assert!(!press(&mut app, "\x1b\t"));
-    assert_ne!(app.focus, focus);
-    assert!(!draw(&mut app, 120, 36).contains(AGAIN));
-    assert!(!press(&mut app, "\x1b"));
-    assert!(press(&mut app, "\x1b"));
-}
-
-#[tokio::test]
-async fn q_alone_does_not_quit() {
-    let mut app = app();
-    assert!(!press(&mut app, "q"));
-    assert!(!press(&mut app, "\x1bq"));
-    // Typed on purpose, it does.
-    assert!(press(&mut app, ":q\n"));
-}
-
-#[tokio::test]
-async fn ctrl_d_twice_quits_from_anywhere() {
-    const AGAIN: &str = "press ctrl+d again to quit";
-    let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
-    // On a panel, typing a command, typing a filter, and in the settings,
-    // where d alone resets a value.
-    for before in ["", ":ns", "/abc", ":config\n"] {
-        let mut app = app();
-        assert!(!press(&mut app, before));
-        assert!(!app.on_key(ctrl_d), "after {before:?}");
-        row(&draw(&mut app, 80, 24), AGAIN);
-        assert!(app.on_key(ctrl_d), "after {before:?}");
-    }
-
-    // What was being typed is still there.
-    let mut app = app();
-    press(&mut app, ":n");
-    assert!(!app.on_key(ctrl_d));
-    press(&mut app, "s");
-    row(&draw(&mut app, 120, 36), ":ns   enter go");
-    assert!(!app.on_key(ctrl_d));
-    press(&mut app, "\x1b");
-    assert!(app.prompt.is_none());
-
-    // It takes the same key twice.
-    assert!(!press(&mut app, "\x1b"));
-    assert!(!app.on_key(ctrl_d));
-    row(&draw(&mut app, 120, 36), AGAIN);
-    assert!(!press(&mut app, "\x1b"));
-    row(&draw(&mut app, 120, 36), "press esc again to quit");
-
-    // The splash has no room for the hint, and nothing to lose.
-    app.cluster = ClusterState::Loading;
-    app.namespaces.clear();
-    app.quit_asked = None;
-    assert!(app.on_key(ctrl_d));
-}
-
-#[tokio::test]
-async fn the_bottom_line_tells_how_to_quit() {
-    for (w, h) in [(80, 24), (120, 36), (180, 50)] {
-        row(&draw(&mut app(), w, h), "ctrl+d quit");
-    }
-}
-
 /// The pod of cart-service in ambient mode, behind a waypoint, with one policy
 /// for it and one for ztunnel.
 fn simulated_ambient(
@@ -4136,6 +4052,47 @@ async fn an_ingress_gateway_skips_the_waypoint_unless_told(
     let nobody = json!({"metadata": {"namespace": "default", "name": "relay"},
         "spec": attached("Service", "cart-service", json!([]))});
     let evidence = simulated_ambient(nobody, Some(ingress()), labels);
+    app.apply(AppEvent::Simulated { id, evidence });
+    row(&draw(&mut app, 180, 50), expected);
+}
+
+/// A DENY for a port, attached to a Service.
+fn closed_port(service: &str, port: &str) -> Value {
+    let mut spec = attached(
+        "Service",
+        service,
+        json!([{"to": [{"operation": {"ports": [port]}}]}]),
+    );
+    spec["action"] = json!("DENY");
+    json!({"metadata": {"namespace": "default", "name": "closed"}, "spec": spec})
+}
+
+/// The waypoint gets the request on the port of the Service, and ztunnel on the
+/// one of the pod.
+#[rstest]
+#[case("80", "403: cart-service :80 denies the request.")]
+#[case("8080", "The request reaches cart-service")]
+#[tokio::test]
+async fn policies_of_a_waypoint_are_about_the_port_of_the_service(
+    #[case] port: &str,
+    #[case] expected: &str,
+) {
+    let mut app = app_with_canary();
+    app.show_inbound = true;
+    for e in &mut app.envoy.as_mut().unwrap().endpoints {
+        e.port = 8080;
+    }
+    press(&mut app, ":simulate\n");
+    press(
+        &mut app,
+        &format!("{}\n", "\x08".repeat(" X-Store-Canary=true".len())),
+    );
+    let id = app.request_id();
+    let evidence = simulated_ambient(
+        closed_port("cart-service", port),
+        Some(ingress()),
+        &[("istio.io/ingress-use-waypoint", "true")],
+    );
     app.apply(AppEvent::Simulated { id, evidence });
     row(&draw(&mut app, 180, 50), expected);
 }
@@ -4359,6 +4316,24 @@ async fn simulation_from_an_ambient_pod_shows_each_hop(
     row(&screen, "✓ waypoint  default/waypoint: lets it");
     row(&screen, "✗ ztunnel   of the destination: refus");
 
+    // The pod listens on another port than the Service.
+    for (port, expected) in [
+        ("9080", "403: reviews :9080 denies the request."),
+        ("8080", "The request reaches reviews :9080."),
+    ] {
+        let mut app = ambient_simulation(true, "GET reviews:9080/x");
+        let route = app.simulation.as_mut().unwrap().route.as_mut().unwrap();
+        for e in &mut route.ambient.as_mut().unwrap().endpoints {
+            e.port = 8080;
+        }
+        let found = evidence(&app, closed_port("reviews", port));
+        app.apply(AppEvent::Simulated {
+            id: app.request_id(),
+            evidence: found,
+        });
+        row(&draw(&mut app, w, h), expected);
+    }
+
     let mut app = ambient_simulation(false, "GET reviews:9080/x");
     let found = evidence(&app, deny(true));
     app.apply(AppEvent::Simulated {
@@ -4492,18 +4467,26 @@ async fn istiod_view_tells_the_nodes_of_ambient_mode(
     use crate::mesh::nodes::{NodeAgents, Nodes};
     let mut app = app();
     press(&mut app, ":istiod\n");
-    app.apply(AppEvent::ControlPlane(Ok(Reading {
-        at: 0,
-        replicas: vec![],
-        ambient: Some(Nodes {
-            nodes: vec![NodeAgents {
-                node: "node-1".into(),
-                ..Default::default()
-            }],
-            ..Nodes::default()
-        }),
+    app.namespaces[0].ambient = true;
+    row(
+        &draw(&mut app, w, h),
+        "reading ztunnel and istio-cni on each",
+    );
+    // They come on their own, whether or not istiod answered.
+    app.apply(AppEvent::Nodes(Some(Nodes {
+        nodes: vec![NodeAgents {
+            node: "node-1".into(),
+            ..Default::default()
+        }],
+        ..Nodes::default()
     })));
-    let screen = draw(&mut app, w, h);
-    row(&screen, "Ambient data plane");
-    row(&screen, "▲ node-1: no ztunnel runs here");
+    for _ in 0..2 {
+        let screen = draw(&mut app, w, h);
+        row(&screen, "Ambient data plane");
+        row(&screen, "▲ node-1: no ztunnel runs here");
+        app.apply(AppEvent::ControlPlane(Ok(Reading {
+            at: 0,
+            replicas: vec![],
+        })));
+    }
 }

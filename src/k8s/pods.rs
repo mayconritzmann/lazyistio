@@ -238,8 +238,30 @@ pub(super) async fn pods_in_reach(
     labels: &str,
     near: &str,
 ) -> Result<(Vec<Pod>, Option<String>), String> {
+    list_pods(client, ListParams::default().labels(labels), near).await
+}
+
+/// The ztunnel of a node, or more while one replaces another. A big cluster has
+/// thousands of nodes: the others are not asked for.
+pub(super) async fn ztunnels_on(
+    client: &Client,
+    node: &str,
+    near: &str,
+) -> Result<Vec<Pod>, String> {
+    let on_node = format!("spec.nodeName={node}");
+    let query = ListParams::default().labels("app=ztunnel").fields(&on_node);
+    let found = list_pods(client, query, near).await;
+    found.map(|(pods, _)| pods)
+}
+
+async fn list_pods(
+    client: &Client,
+    query: ListParams,
+    near: &str,
+) -> Result<(Vec<Pod>, Option<String>), String> {
+    let labels = query.label_selector.clone().unwrap_or_default();
     // Answering from the API server's cache keeps this cheap on big clusters.
-    let query = ListParams::default().labels(labels).match_any();
+    let query = query.match_any();
     let everywhere: Api<Pod> = Api::all(client.clone());
     let why = |e: kube::Error| format!("unable to list pods with {labels}: {e}");
     match everywhere.list(&query).await {

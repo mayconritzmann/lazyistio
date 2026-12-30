@@ -4,7 +4,7 @@
 use super::events::AppEvent;
 use super::{App, Focus, Prompt, PromptKind};
 use crate::k8s::{self, SimulationEvidence, WorkloadInfo};
-use crate::mesh::ambient::{self, Choice, Unusable};
+use crate::mesh::ambient::{self, Choice, Reads, Unusable};
 use crate::mesh::authz::{self, AuthzPolicy, Call, Decision, Peer};
 use crate::mesh::envoy::{EndpointEntry, PathDest, RouteRow};
 use crate::mesh::gateway::{self, Scenario, Server};
@@ -54,6 +54,9 @@ pub struct AmbientWay {
     /// Of the destinations, as the last one that chooses among them has them.
     pub endpoints: Vec<EndpointEntry>,
 }
+
+/// The Service a pod was called by, on which port of it, and by whom.
+type Called<'a> = (&'a Ref, Option<u32>, CallerKind);
 
 impl SimulatedRoute {
     fn new(resolution: Resolution) -> Self {
@@ -755,6 +758,7 @@ impl App {
                 "the pods of this subset are not known to this sidecar".to_string(),
             );
         }
+        let called_on = envoy::parse_cluster_name(cluster).map(|c| c.port);
         let mut gates: Vec<(Gate, usize)> = Vec::new();
         for pod in pods {
             let endpoint = endpoints.iter().find(|e| e.address == pod.ip);
@@ -781,7 +785,7 @@ impl App {
                 self.gate(
                     evidence,
                     &source,
-                    (pod, Some((&service, caller))),
+                    (pod, Some((&service, called_on, caller))),
                     &route.resolution.sent,
                     port,
                     east_west,
@@ -814,12 +818,12 @@ impl App {
     }
 
     /// mTLS first, then the policies. The pod comes with the Service it was
-    /// called by, and by whom.
+    /// called by, on which port of it, and by whom. `port` is the one of the pod.
     fn gate(
         &self,
         evidence: &SimulationEvidence,
         source: &Peer,
-        (pod, called): (&WorkloadInfo, Option<(&Ref, CallerKind)>),
+        (pod, called): (&WorkloadInfo, Option<Called>),
         request: &Request,
         port: Option<u32>,
         any_caller: bool,
@@ -903,13 +907,18 @@ impl App {
             port,
             header: &|name| request.header(name),
         };
-        let itself = ambient::waypoint_identity(id);
+        // The waypoint gets it on the port of the Service.
+        let at_waypoint = Call {
+            port: Some(request.port.into()),
+            ..call
+        };
+        let itself = self.waypoint_peer(id);
         let target = self.as_peer(pod);
         let own = read(&pod.namespace)?;
         let (by, decision) = if self.is_ambient(pod) {
             let version = evidence.ztunnels.get(&pod.enrolment.node);
-            let version = version.and_then(Option::as_deref);
-            let decision = ambient::ztunnel_decides(own, &itself, &target, &call, root, version);
+            let reads = Reads::by(version.and_then(Option::as_deref), self.istiod_version());
+            let decision = ambient::ztunnel_decides(own, &itself, &target, &call, root, reads);
             (PodProxy::Ztunnel, decision)
         } else {
             let decision = authz::decide(own, &itself, &target, &call, root);
@@ -927,7 +936,7 @@ impl App {
                 id,
                 Some(called),
                 source,
-                &call,
+                &at_waypoint,
                 root,
             ),
             pod: decision,
@@ -935,27 +944,34 @@ impl App {
         })
     }
 
+    /// A waypoint, as the pods it calls see it.
+    fn waypoint_peer(&self, id: &Ref) -> Peer {
+        Peer {
+            trust_domain: self.trust_domain(),
+            ..ambient::waypoint_identity(id)
+        }
+    }
+
     /// The same for a pod in ambient mode.
     fn ambient_gate(
         &self,
         evidence: &SimulationEvidence,
         source: &Peer,
-        (pod, called): (&WorkloadInfo, Option<(&Ref, CallerKind)>),
+        (pod, called): (&WorkloadInfo, Option<Called>),
         call: &Call,
         policies: &[AuthzPolicy],
     ) -> Result<Gate, String> {
         let (root, target) = (&self.profile.root_namespace, self.as_peer(pod));
         let version = evidence.ztunnels.get(&pod.enrolment.node);
-        let version = version.and_then(Option::as_deref);
-        let ztunnel = |source: &Peer| {
-            ambient::ztunnel_decides(policies, source, &target, call, root, version)
-        };
-        let found = called.and_then(|(id, caller)| {
+        let reads = Reads::by(version.and_then(Option::as_deref), self.istiod_version());
+        let ztunnel =
+            |source: &Peer| ambient::ztunnel_decides(policies, source, &target, call, root, reads);
+        let found = called.and_then(|(id, port, caller)| {
             let ev = evidence.ambient.get(id)?;
             let (_, labels) = ev.services.iter().find(|(service, _)| service == id)?;
-            Some((id, caller, ev, labels))
+            Some((id, port, caller, ev, labels))
         });
-        let Some((service, caller, ev, labels)) = found else {
+        let Some((service, port, caller, ev, labels)) = found else {
             return Ok(Gate::Ztunnel {
                 decision: ztunnel(source),
                 skipped: None,
@@ -969,14 +985,16 @@ impl App {
         match ambient::choose(ev, labels, &pod.namespace, true) {
             Choice::Ready(id) if goes => {
                 let all = policies.iter().chain(&ev.waypoint_policies);
-                let itself = ambient::waypoint_identity(&id);
+                let itself = self.waypoint_peer(&id);
+                // The waypoint gets it on the port of the Service.
+                let at_waypoint = Call { port, ..*call };
                 Ok(Gate::Waypoint {
                     policies: ambient::waypoint_decides(
                         all,
                         &id,
                         Some(service),
                         source,
-                        call,
+                        &at_waypoint,
                         root,
                     ),
                     pod: ztunnel(&itself),
